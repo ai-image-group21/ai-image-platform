@@ -8,27 +8,40 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request, Response, Depends, Header
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .admin import password_hash
 from .store import DATA, MODEL, REVISION, db, init
+from . import cloud
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
 
 @asynccontextmanager
 async def lifespan(app):
+    if cloud.enabled() and not os.getenv('DB_HOST'):
+        raise RuntimeError('Cloud deployment requires RDS MySQL; refusing SQLite fallback')
     init()
-    yield
+    stop = cloud.start_dispatcher() if cloud.enabled() else None
+    try:
+        yield
+    finally:
+        if stop: stop.set()
 
 app = FastAPI(title='Group21 CPU Studio', lifespan=lifespan)
+app.include_router(cloud.router)
 
 @app.middleware('http')
 async def security(request, call_next):
+    origin_secret=os.getenv('ORIGIN_SECRET')
+    if origin_secret and not request.url.path.startswith(('/internal/','/api/health')):
+        if not secrets.compare_digest(request.headers.get('x-origin-secret',''),origin_secret):
+            return Response('Origin rejected',status_code=403)
     if request.method in {'POST', 'PUT', 'DELETE', 'PATCH'}:
         origin = request.headers.get('origin')
-        if origin and urlsplit(origin).netloc != request.headers.get('host'):
+        allowed=os.getenv('PUBLIC_ORIGIN')
+        if origin and (origin!=allowed if allowed else urlsplit(origin).netloc != request.headers.get('host')):
             return Response('Origin rejected', status_code=403)
         if request.headers.get('x-studio-request') != '1':
             return Response('Missing request header', status_code=403)
@@ -36,7 +49,7 @@ async def security(request, call_next):
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['Referrer-Policy'] = 'no-referrer'
-    response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
+    response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' https://*.amazonaws.com; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
     return response
 
 def user(request: Request):
@@ -53,7 +66,7 @@ class Login(BaseModel):
 
 @app.post('/api/login')
 def login(body: Login, request: Request, response: Response):
-    key = digest(request.client.host if request.client else 'unknown')
+    key = digest(body.username)
     now = time.time()
     with db() as c:
         c.execute('DELETE FROM login_attempts WHERE until<?', (now,))
@@ -111,11 +124,12 @@ def create_job(body: Generate, owner=Depends(user), idempotency_key: str = Heade
         if not w or not w['ready'] or now-w['heartbeat'] >= 30:
             raise HTTPException(503, '模型載入中或工作者離線，請稍後再試')
         active = c.execute("SELECT owner FROM jobs WHERE status IN ('queued','running')").fetchall()
-        daily = c.execute('SELECT count(*) FROM jobs WHERE owner=? AND created>=?', (owner, now-now%86400)).fetchone()[0]
+        daily = c.execute('SELECT count(*) AS n FROM jobs WHERE owner=? AND created>=?', (owner, now-now%86400)).fetchone()['n']
         if len(active) >= 5 or any(r['owner']==owner for r in active) or daily >= 10:
             raise HTTPException(429, '已達任務或每日額度，請等待後再試')
         job_id = str(uuid.uuid4())
         c.execute('INSERT INTO jobs(id,owner,request_key,payload,prompt,seed,status,created,updated,model,revision) VALUES(?,?,?,?,?,?,\'queued\',?,?,?,?)', (job_id,owner,idempotency_key,payload,prompt,body.seed,now,now,MODEL,REVISION))
+        if cloud.enabled(): c.execute('INSERT INTO outbox VALUES(?,0)',(job_id,))
         return dict(c.execute('SELECT * FROM jobs WHERE id=?', (job_id,)).fetchone())
 
 @app.get('/api/jobs')
@@ -136,6 +150,7 @@ def image(job_id: str, owner=Depends(user)):
         row = owned(c,job_id,owner)
     if row['status'] != 'succeeded':
         raise HTTPException(409, '圖片尚未完成')
+    if cloud.enabled(): return RedirectResponse(cloud.image_url(row['id']),status_code=307)
     return FileResponse(DATA/'images'/f'{row["id"]}.png', media_type='image/png')
 
 @app.post('/api/jobs/{job_id}/share')
@@ -161,6 +176,7 @@ def shared(token: str):
         row = c.execute("SELECT j.id FROM shares s JOIN jobs j ON j.id=s.job WHERE s.token=? AND s.expires>? AND j.status='succeeded'", (digest(token),time.time())).fetchone()
     if not row:
         raise HTTPException(404, '分享已到期或撤銷')
+    if cloud.enabled(): return RedirectResponse(cloud.image_url(row['id']),status_code=307)
     return FileResponse(DATA/'images'/f'{row["id"]}.png', media_type='image/png')
 
 @app.delete('/api/jobs/{job_id}')
@@ -171,7 +187,7 @@ def delete(job_id: str, owner=Depends(user)):
             raise HTTPException(409, '請等待任務結束後刪除')
         c.execute("UPDATE jobs SET status='deleted' WHERE id=?", (job_id,))
         c.execute('DELETE FROM shares WHERE job=?', (job_id,))
-    (DATA/'images'/f'{job_id}.png').unlink(missing_ok=True)
+    if not cloud.enabled(): (DATA/'images'/f'{job_id}.png').unlink(missing_ok=True)
     return {'ok': True}
 
 app.mount('/', StaticFiles(directory=Path(__file__).parent.parent/'web', html=True), name='web')

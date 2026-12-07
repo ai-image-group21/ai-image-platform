@@ -1,5 +1,11 @@
 # 第 21 組 CPU 圖片生成平台
 
+**架構修正：正式 AWS 部署已恢復原提案的 RDS MySQL＋ALB／EC2 ASG＋SQS／DLQ＋staging／published S3。DynamoDB 替代方案撤回。**
+
+先看 [原提案核對](docs/ARCHITECTURE-REVIEW.zh-TW.md) 與 [正式 AWS 部署指南](docs/AWS-DEPLOY.zh-TW.md)。正式部署指令為 `python aws_deploy.py preflight --config lab.json` 與 `python aws_deploy.py deploy --config lab.json --release <唯一版本>`。尚未實際部署／驗證 AWS，禁止將模板通過視為網站已上線。
+
+以下 Compose 與 SQLite 步驟只供本機開發，保留原資料與既有工作流程。
+
 目前已有 **CPU 單機開發版程式碼**，更新日期 2026-12-07。本機分支 `feat/cpu-image-mvp`；尚未進行 AWS 部署或模型實測，尚未同步 GitHub。
 
 先讀 [部署與模型指南](docs/DEPLOY.zh-TW.md) 及 [本版範圍與驗證](docs/IMPLEMENTATION.md)。程式包含 FastAPI、持久化 SQLite 任務、SD-Turbo CPU worker、繁中圖片工作區、Docker Compose 與可選 EC2 模板。

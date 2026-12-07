@@ -7,6 +7,7 @@ context: |
   Project: Group 21 CPU image generation on AWS Academy Learner Lab.
   Prioritize reproducible deployment, preflight, stop/resume, rollback and cleanup.
   Inference must run on AWS CPU, without GPU or external generation APIs.
+  Preserve the original proposal architecture: CloudFront/S3, ALB/EC2 backend ASG, RDS MySQL, SQS/DLQ, CPU worker and separate staging/published S3. Only backend connects to RDS. DynamoDB replacements are withdrawn.
   Verify actual Lab permissions, budget and CPU performance before implementation.
   The local workspace is not yet synchronized with the target GitHub repository.
   No desktop or browser control without explicit user authorization.

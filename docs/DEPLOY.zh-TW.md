@@ -1,6 +1,8 @@
 # 開發版部署指南
 
-更新：2026-12-07。此版為單一主機的 CPU 開發版，尚未在 AWS 實測。開放網路的正式網站、S3／SQS／DynamoDB／CloudFront 架構仍屬原 OpenSpec 後續工作。本指南不要求 GPU、外部生成 API 或付費網域。
+> 架構已修正回原提案。正式 AWS 使用 **RDS MySQL、ALB／EC2 ASG、SQS／DLQ、私人 staging／published S3**，請依 [AWS-DEPLOY.zh-TW.md](AWS-DEPLOY.zh-TW.md) 操作。本頁只保留單機開發／診斷，不能作為正式課程部署的完成依據。
+
+更新：2026-12-08。此頁為單一主機 CPU 開發版的歷史操作指南。正式 AWS 已另新增 RDS／ALB／EC2 ASG／SQS／S3／CloudFront 程式與模板，但仍未在 AWS 實測。兩種執行方式都不使用 GPU 或外部生成 API。
 
 ## 模型
 

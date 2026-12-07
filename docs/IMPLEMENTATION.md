@@ -1,5 +1,7 @@
 # 開發版交付範圍
 
+> 後續架構修正已新增正式 AWS 模組／模板／CLI。以 [ARCHITECTURE-REVIEW.zh-TW.md](ARCHITECTURE-REVIEW.zh-TW.md) 與 [AWS-DEPLOY.zh-TW.md](AWS-DEPLOY.zh-TW.md) 為準；下文描述最初單機版本，不能解讀成正式架構仍是 SQLite。
+
 2026-12-07，分支 `feat/cpu-image-mvp`，本機獨立 Git repository。原文件已先保存為 main 的基準提交；使用者既有文件保留。
 
 ## 可開發的功能
@@ -13,7 +15,7 @@
 
 ## 相對原規格的階段差異
 
-此版是原完整架構前的開發階段：原生 JS 取代尚未建立的 React/Vite；單主機 SQLite／本機資料卷代替 DynamoDB、SQS、S3；SSM tunnel 代替公開 CloudFront 網站。它不代表原 AWS 規格已全部達成，未實作雲端自動回滾、DLQ、管理者錯誤儀表板及縮圖衍生檔。正常 worker 錯誤直接 failed，僅中斷恢復會重新排程，最多三次。
+最初單機版使用原生 JS、SQLite、本機資料卷與 SSM tunnel。後續已另補原架構的 RDS／SQS／S3／ALB／ASG／CloudFront 路徑及版本回切工具，舊單機程式仍保留作開發。不能將新增雲端程式視為已通過真實部署；管理者錯誤儀表板及縮圖衍生檔仍未完成。
 
 單機先讓組員開發提示／圖庫流程，部署不需要新建多種 IAM 角色或配置付費 GPU。AWS 權限、機型、費用及課程架構要求仍需實際確認。公開網站必須後續補上 HTTPS、正式 cookie 設定及原定雲端資源，不可直接對外暴露 HTTP 8000。
 

@@ -1,3 +1,5 @@
 fastapi==0.165.2
 uvicorn==0.55.0
 filelock==3.32.7
+boto3==1.44.19
+PyMySQL[rsa]==1.2.4

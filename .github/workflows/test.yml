@@ -5,6 +5,16 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: ci-test-only-password
+          MYSQL_DATABASE: studio
+        ports: ['3306:3306']
+        options: >-
+          --health-cmd="mysqladmin ping -h localhost -pci-test-only-password"
+          --health-interval=10s --health-timeout=5s --health-retries=10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -12,4 +22,8 @@ jobs:
           python-version: '3.13'
       - run: pip install -r requirements-dev.txt
       - run: python -m pytest -q
+        env:
+          TEST_MYSQL_HOST: 127.0.0.1
+          TEST_MYSQL_PASSWORD: ci-test-only-password
       - run: docker compose config --quiet
+      - run: pip install cfn-lint && python infra/build_template.py && cfn-lint infra/stack.json

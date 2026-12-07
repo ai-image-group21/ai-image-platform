@@ -1,0 +1,1031 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Description": "Group21 original architecture adapted to CPU images; existing network and IAM profile",
+  "Parameters": {
+    "VpcId": {
+      "Type": "AWS::EC2::VPC::Id"
+    },
+    "PublicSubnets": {
+      "Type": "List<AWS::EC2::Subnet::Id>",
+      "Description": "Two public ALB subnets in different AZs"
+    },
+    "AppSubnets": {
+      "Type": "List<AWS::EC2::Subnet::Id>",
+      "Description": "Two private app subnets with existing outbound access (ECR, S3, SQS, SSM, apt, Hugging Face)"
+    },
+    "DatabaseSubnets": {
+      "Type": "List<AWS::EC2::Subnet::Id>",
+      "Description": "Two private DB subnets in different AZs"
+    },
+    "ImageId": {
+      "Type": "AWS::EC2::Image::Id",
+      "Description": "Ubuntu 24.04 amd64 with SSM agent"
+    },
+    "BackendType": {
+      "Type": "String"
+    },
+    "WorkerType": {
+      "Type": "String"
+    },
+    "DatabaseClass": {
+      "Type": "String"
+    },
+    "InstanceProfile": {
+      "Type": "String",
+      "Description": "Existing Lab EC2 instance profile name"
+    },
+    "CertificateArn": {
+      "Type": "String",
+      "Description": "Existing ACM certificate for OriginDomain in this region"
+    },
+    "OriginDomain": {
+      "Type": "String",
+      "AllowedPattern": "[a-zA-Z0-9.-]+",
+      "Description": "DNS name covered by certificate; CNAME this name to ALB"
+    },
+    "SecretPrefix": {
+      "Type": "String",
+      "AllowedPattern": "/[a-zA-Z0-9/_-]+"
+    },
+    "OriginSecret": {
+      "Type": "String",
+      "NoEcho": true,
+      "MinLength": 32
+    },
+    "DbUser": {
+      "Type": "String",
+      "Default": "studioadmin",
+      "AllowedPattern": "[a-zA-Z][a-zA-Z0-9]*"
+    },
+    "Release": {
+      "Type": "String",
+      "Default": "bootstrap",
+      "AllowedPattern": "[a-zA-Z0-9_.-]+"
+    },
+    "EnableCompute": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "true",
+        "false"
+      ]
+    },
+    "BackendCount": {
+      "Type": "Number",
+      "Default": 2,
+      "MinValue": 1,
+      "MaxValue": 2
+    },
+    "BackendMax": {
+      "Type": "Number",
+      "Default": 2,
+      "MinValue": 1,
+      "MaxValue": 4
+    },
+    "MultiAZ": {
+      "Type": "String",
+      "Default": "false",
+      "AllowedValues": [
+        "true",
+        "false"
+      ]
+    },
+    "MySQLEngineVersion": {
+      "Type": "String",
+      "Default": "8.4",
+      "Description": "Confirm supported MySQL version and DB class in this Lab region"
+    }
+  },
+  "Conditions": {
+    "Compute": {
+      "Fn::Equals": [
+        {
+          "Ref": "EnableCompute"
+        },
+        "true"
+      ]
+    },
+    "UseMultiAZ": {
+      "Fn::Equals": [
+        {
+          "Ref": "MultiAZ"
+        },
+        "true"
+      ]
+    }
+  },
+  "Resources": {
+    "AlbSG": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "Public HTTPS only",
+        "VpcId": {
+          "Ref": "VpcId"
+        }
+      }
+    },
+    "BackendSG": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "API from ALB only",
+        "VpcId": {
+          "Ref": "VpcId"
+        }
+      }
+    },
+    "WorkerSG": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "CPU worker no inbound",
+        "VpcId": {
+          "Ref": "VpcId"
+        }
+      }
+    },
+    "DatabaseSG": {
+      "Type": "AWS::EC2::SecurityGroup",
+      "Properties": {
+        "GroupDescription": "MySQL only from backend",
+        "VpcId": {
+          "Ref": "VpcId"
+        }
+      }
+    },
+    "HttpsIngress": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "AlbSG"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 443,
+        "ToPort": 443,
+        "CidrIp": "0.0.0.0/0"
+      }
+    },
+    "ApiIngress": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "BackendSG"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 8000,
+        "ToPort": 8000,
+        "SourceSecurityGroupId": {
+          "Ref": "AlbSG"
+        }
+      }
+    },
+    "DbIngress": {
+      "Type": "AWS::EC2::SecurityGroupIngress",
+      "Properties": {
+        "GroupId": {
+          "Ref": "DatabaseSG"
+        },
+        "IpProtocol": "tcp",
+        "FromPort": 3306,
+        "ToPort": 3306,
+        "SourceSecurityGroupId": {
+          "Ref": "BackendSG"
+        }
+      }
+    },
+    "Frontend": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "Staging": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "expire",
+              "Status": "Enabled",
+              "ExpirationInDays": 7,
+              "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 1
+              }
+            }
+          ]
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "Published": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "PublicAccessBlockConfiguration": {
+          "BlockPublicAcls": true,
+          "BlockPublicPolicy": true,
+          "IgnorePublicAcls": true,
+          "RestrictPublicBuckets": true
+        },
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        },
+        "LifecycleConfiguration": {
+          "Rules": [
+            {
+              "Id": "expire",
+              "Status": "Enabled",
+              "ExpirationInDays": 7,
+              "AbortIncompleteMultipartUpload": {
+                "DaysAfterInitiation": 1
+              }
+            }
+          ]
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "DeadLetters": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "MessageRetentionPeriod": 1209600,
+        "SqsManagedSseEnabled": true
+      }
+    },
+    "Jobs": {
+      "Type": "AWS::SQS::Queue",
+      "Properties": {
+        "VisibilityTimeout": 120,
+        "MessageRetentionPeriod": 1209600,
+        "SqsManagedSseEnabled": true,
+        "RedrivePolicy": {
+          "deadLetterTargetArn": {
+            "Fn::GetAtt": [
+              "DeadLetters",
+              "Arn"
+            ]
+          },
+          "maxReceiveCount": 5
+        }
+      }
+    },
+    "DbSubnets": {
+      "Type": "AWS::RDS::DBSubnetGroup",
+      "Properties": {
+        "DBSubnetGroupDescription": "Private database subnets",
+        "SubnetIds": {
+          "Ref": "DatabaseSubnets"
+        }
+      }
+    },
+    "Database": {
+      "Type": "AWS::RDS::DBInstance",
+      "Properties": {
+        "Engine": "mysql",
+        "EngineVersion": {
+          "Ref": "MySQLEngineVersion"
+        },
+        "DBInstanceClass": {
+          "Ref": "DatabaseClass"
+        },
+        "AllocatedStorage": "20",
+        "StorageType": "gp3",
+        "StorageEncrypted": true,
+        "DBName": "studio",
+        "MasterUsername": {
+          "Ref": "DbUser"
+        },
+        "MasterUserPassword": {
+          "Fn::Sub": "{{resolve:ssm-secure:${SecretPrefix}/db-password}}"
+        },
+        "DBSubnetGroupName": {
+          "Ref": "DbSubnets"
+        },
+        "VPCSecurityGroups": [
+          {
+            "Ref": "DatabaseSG"
+          }
+        ],
+        "PubliclyAccessible": false,
+        "MultiAZ": {
+          "Fn::If": [
+            "UseMultiAZ",
+            true,
+            false
+          ]
+        },
+        "BackupRetentionPeriod": 1,
+        "AutoMinorVersionUpgrade": true,
+        "CopyTagsToSnapshot": true
+      },
+      "DeletionPolicy": "Snapshot",
+      "UpdateReplacePolicy": "Snapshot"
+    },
+    "ApiRepo": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": false
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "WorkerRepo": {
+      "Type": "AWS::ECR::Repository",
+      "Properties": {
+        "ImageTagMutability": "IMMUTABLE",
+        "ImageScanningConfiguration": {
+          "ScanOnPush": false
+        }
+      },
+      "DeletionPolicy": "Retain",
+      "UpdateReplacePolicy": "Retain"
+    },
+    "Logs": {
+      "Type": "AWS::Logs::LogGroup",
+      "Properties": {
+        "RetentionInDays": 7
+      }
+    },
+    "Alb": {
+      "Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+      "Properties": {
+        "Subnets": {
+          "Ref": "PublicSubnets"
+        },
+        "SecurityGroups": [
+          {
+            "Ref": "AlbSG"
+          }
+        ],
+        "Scheme": "internet-facing",
+        "Type": "application"
+      }
+    },
+    "Targets": {
+      "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+      "Properties": {
+        "VpcId": {
+          "Ref": "VpcId"
+        },
+        "Protocol": "HTTP",
+        "Port": 8000,
+        "HealthCheckPath": "/api/health",
+        "Matcher": {
+          "HttpCode": "200"
+        },
+        "TargetType": "instance"
+      }
+    },
+    "Listener": {
+      "Type": "AWS::ElasticLoadBalancingV2::Listener",
+      "Properties": {
+        "LoadBalancerArn": {
+          "Ref": "Alb"
+        },
+        "Protocol": "HTTPS",
+        "Port": 443,
+        "Certificates": [
+          {
+            "CertificateArn": {
+              "Ref": "CertificateArn"
+            }
+          }
+        ],
+        "DefaultActions": [
+          {
+            "Type": "forward",
+            "TargetGroupArn": {
+              "Ref": "Targets"
+            }
+          }
+        ]
+      }
+    },
+    "Oac": {
+      "Type": "AWS::CloudFront::OriginAccessControl",
+      "Properties": {
+        "OriginAccessControlConfig": {
+          "Name": {
+            "Fn::Sub": "${AWS::StackName}-s3"
+          },
+          "OriginAccessControlOriginType": "s3",
+          "SigningBehavior": "always",
+          "SigningProtocol": "sigv4"
+        }
+      }
+    },
+    "Distribution": {
+      "Type": "AWS::CloudFront::Distribution",
+      "Properties": {
+        "DistributionConfig": {
+          "Enabled": true,
+          "DefaultRootObject": "index.html",
+          "PriceClass": "PriceClass_100",
+          "Origins": [
+            {
+              "Id": "web",
+              "DomainName": {
+                "Fn::GetAtt": [
+                  "Frontend",
+                  "RegionalDomainName"
+                ]
+              },
+              "S3OriginConfig": {
+                "OriginAccessIdentity": ""
+              },
+              "OriginAccessControlId": {
+                "Ref": "Oac"
+              },
+              "OriginPath": {
+                "Fn::Sub": "/releases/${Release}"
+              }
+            },
+            {
+              "Id": "api",
+              "DomainName": {
+                "Ref": "OriginDomain"
+              },
+              "CustomOriginConfig": {
+                "HTTPSPort": 443,
+                "OriginProtocolPolicy": "https-only",
+                "OriginSSLProtocols": [
+                  "TLSv1.2"
+                ]
+              },
+              "OriginCustomHeaders": [
+                {
+                  "HeaderName": "X-Origin-Secret",
+                  "HeaderValue": {
+                    "Ref": "OriginSecret"
+                  }
+                }
+              ]
+            }
+          ],
+          "DefaultCacheBehavior": {
+            "TargetOriginId": "web",
+            "ViewerProtocolPolicy": "redirect-to-https",
+            "CachePolicyId": "658327ea-f89d-4fab-a63d-7e88639e58f6",
+            "Compress": true
+          },
+          "CacheBehaviors": [
+            {
+              "PathPattern": "/api/*",
+              "TargetOriginId": "api",
+              "ViewerProtocolPolicy": "redirect-to-https",
+              "AllowedMethods": [
+                "GET",
+                "HEAD",
+                "OPTIONS",
+                "PUT",
+                "PATCH",
+                "POST",
+                "DELETE"
+              ],
+              "CachePolicyId": "413f160e-3a3a-4f1c-a361-c04e2770b77d",
+              "OriginRequestPolicyId": "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+            },
+            {
+              "PathPattern": "/share/*",
+              "TargetOriginId": "api",
+              "ViewerProtocolPolicy": "redirect-to-https",
+              "AllowedMethods": [
+                "GET",
+                "HEAD",
+                "OPTIONS",
+                "PUT",
+                "PATCH",
+                "POST",
+                "DELETE"
+              ],
+              "CachePolicyId": "413f160e-3a3a-4f1c-a361-c04e2770b77d",
+              "OriginRequestPolicyId": "b689b0a8-53d0-40ab-baf2-68738e2966ac"
+            }
+          ],
+          "ViewerCertificate": {
+            "CloudFrontDefaultCertificate": true
+          }
+        }
+      }
+    },
+    "FrontendPolicy": {
+      "Type": "AWS::S3::BucketPolicy",
+      "Properties": {
+        "Bucket": {
+          "Ref": "Frontend"
+        },
+        "PolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": {
+                "Service": "cloudfront.amazonaws.com"
+              },
+              "Action": "s3:GetObject",
+              "Resource": {
+                "Fn::Sub": "${Frontend.Arn}/*"
+              },
+              "Condition": {
+                "StringEquals": {
+                  "AWS:SourceArn": {
+                    "Fn::Sub": "arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "ApiLaunch": {
+      "Type": "AWS::EC2::LaunchTemplate",
+      "Properties": {
+        "LaunchTemplateData": {
+          "ImageId": {
+            "Ref": "ImageId"
+          },
+          "InstanceType": {
+            "Ref": "BackendType"
+          },
+          "IamInstanceProfile": {
+            "Name": {
+              "Ref": "InstanceProfile"
+            }
+          },
+          "SecurityGroupIds": [
+            {
+              "Ref": "BackendSG"
+            }
+          ],
+          "MetadataOptions": {
+            "HttpTokens": "required",
+            "HttpPutResponseHopLimit": 2
+          },
+          "BlockDeviceMappings": [
+            {
+              "DeviceName": "/dev/sda1",
+              "Ebs": {
+                "VolumeSize": 40,
+                "VolumeType": "gp3",
+                "Encrypted": true,
+                "DeleteOnTermination": true
+              }
+            }
+          ],
+          "UserData": {
+            "Fn::Base64": {
+              "Fn::Join": [
+                "",
+                [
+                  "#!/bin/bash\nset -euo pipefail\napt-get update\napt-get install -y docker.io python3-boto3 ca-certificates curl\nsystemctl enable --now docker\nmkdir -p /opt/studio\ncat > /opt/studio/config.json <<'JSON'\n{",
+                  "\"role\":\"",
+                  "api",
+                  "\"",
+                  ",",
+                  "\"region\":\"",
+                  {
+                    "Ref": "AWS::Region"
+                  },
+                  "\"",
+                  ",",
+                  "\"secret_prefix\":\"",
+                  {
+                    "Ref": "SecretPrefix"
+                  },
+                  "\"",
+                  ",",
+                  "\"repo\":\"",
+                  {
+                    "Fn::GetAtt": [
+                      "ApiRepo",
+                      "RepositoryUri"
+                    ]
+                  },
+                  "\"",
+                  ",",
+                  "\"release\":\"",
+                  {
+                    "Ref": "Release"
+                  },
+                  "\"",
+                  ",",
+                  "\"queue\":\"",
+                  {
+                    "Ref": "Jobs"
+                  },
+                  "\"",
+                  ",",
+                  "\"dlq\":\"",
+                  {
+                    "Ref": "DeadLetters"
+                  },
+                  "\"",
+                  ",",
+                  "\"staging\":\"",
+                  {
+                    "Ref": "Staging"
+                  },
+                  "\"",
+                  ",",
+                  "\"published\":\"",
+                  {
+                    "Ref": "Published"
+                  },
+                  "\"",
+                  ",",
+                  "\"backend\":\"",
+                  {
+                    "Fn::Sub": "https://${OriginDomain}"
+                  },
+                  "\"",
+                  ",",
+                  "\"public\":\"",
+                  {
+                    "Fn::Sub": "https://${Distribution.DomainName}"
+                  },
+                  "\"",
+                  ",",
+                  "\"db_host\":\"",
+                  {
+                    "Fn::GetAtt": [
+                      "Database",
+                      "Endpoint.Address"
+                    ]
+                  },
+                  "\"",
+                  ",",
+                  "\"db_user\":\"",
+                  {
+                    "Ref": "DbUser"
+                  },
+                  "\"",
+                  ",",
+                  "\"log_group\":\"",
+                  {
+                    "Ref": "Logs"
+                  },
+                  "\"",
+                  "}\nJSON\ncat > /opt/studio/bootstrap.py <<'PY'\n\"\"\"Runs on EC2 via user-data. Secrets never appear in user-data or shell arguments.\"\"\"\nimport base64\nimport json\nimport os\nimport subprocess\nfrom pathlib import Path\nimport boto3\n\nc=json.loads(Path('/opt/studio/config.json').read_text())\nsession=boto3.Session(region_name=c['region'])\nssm=session.client('ssm')\ndef secret(name): return ssm.get_parameter(Name=c['secret_prefix']+'/'+name,WithDecryption=True)['Parameter']['Value']\nenv={'AWS_REGION':c['region'],'QUEUE_URL':c['queue'],'STAGING_BUCKET':c['staging'],\n     'WORKER_TOKEN':secret('worker-token'),'DATA_DIR':'/data'}\nif c['role']=='api':\n    env.update(DB_HOST=c['db_host'],DB_USER=c['db_user'],DB_NAME='studio',DB_PASSWORD=secret('db-password'),\n               DB_SSL_CA='/certs/global-bundle.pem',PUBLISHED_BUCKET=c['published'],DLQ_URL=c['dlq'],\n               COOKIE_SECURE='1',PUBLIC_ORIGIN=c['public'],ORIGIN_SECRET=secret('origin-secret'))\nelse: env.update(BACKEND_URL=c['backend'],HF_HOME='/models',CPU_THREADS='2')\npath=Path('/opt/studio/runtime.env')\nfd=os.open(path,os.O_CREAT|os.O_WRONLY|os.O_TRUNC,0o600)\nwith os.fdopen(fd,'w') as f: f.write('\\n'.join(k+'='+v for k,v in env.items())+'\\n')\nauth=session.client('ecr').get_authorization_token()['authorizationData'][0]\nuser,password=base64.b64decode(auth['authorizationToken']).decode().split(':',1)\nsubprocess.run(['docker','login','--username',user,'--password-stdin',auth['proxyEndpoint']],input=password.encode(),check=True,stdout=subprocess.DEVNULL)\nimage=c['repo']+':'+c['release']\nsubprocess.run(['docker','pull',image],check=True)\nPath('/opt/studio/certs').mkdir(exist_ok=True)\nif c['role']=='api': subprocess.run(['curl','--fail','--proto','=https','-o','/opt/studio/certs/global-bundle.pem','https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem'],check=True)\nsubprocess.run(['docker','rm','-f','studio'],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\nargs=['docker','run','-d','--name','studio','--restart','unless-stopped','--env-file',str(path),\n      '--log-driver','awslogs','--log-opt','awslogs-region='+c['region'],'--log-opt','awslogs-group='+c['log_group'],\n      '--log-opt','awslogs-stream='+c['role']+'-'+os.uname().nodename,\n      '-v','studio-data:/data','-v','model-cache:/models']\nif c['role']=='api': args+=['-p','8000:8000','-v','/opt/studio/certs:/certs:ro',image]\nelse: args += [image,'python','-m','app.cloud_worker']\nsubprocess.run(args,check=True)\n\nPY\npython3 /opt/studio/bootstrap.py\n"
+                ]
+              ]
+            }
+          }
+        }
+      },
+      "Condition": "Compute"
+    },
+    "ApiGroup": {
+      "Type": "AWS::AutoScaling::AutoScalingGroup",
+      "Properties": {
+        "VPCZoneIdentifier": {
+          "Ref": "AppSubnets"
+        },
+        "MinSize": {
+          "Ref": "BackendCount"
+        },
+        "MaxSize": {
+          "Ref": "BackendMax"
+        },
+        "DesiredCapacity": {
+          "Ref": "BackendCount"
+        },
+        "LaunchTemplate": {
+          "LaunchTemplateId": {
+            "Ref": "ApiLaunch"
+          },
+          "Version": {
+            "Fn::GetAtt": [
+              "ApiLaunch",
+              "LatestVersionNumber"
+            ]
+          }
+        },
+        "HealthCheckGracePeriod": 900,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": {
+              "Ref": "AWS::StackName"
+            },
+            "PropagateAtLaunch": true
+          }
+        ],
+        "TargetGroupARNs": [
+          {
+            "Ref": "Targets"
+          }
+        ],
+        "HealthCheckType": "ELB"
+      },
+      "Condition": "Compute",
+      "DependsOn": "Listener",
+      "UpdatePolicy": {
+        "AutoScalingRollingUpdate": {
+          "MinInstancesInService": 1,
+          "MaxBatchSize": 1,
+          "PauseTime": "PT15M"
+        }
+      }
+    },
+    "WorkerLaunch": {
+      "Type": "AWS::EC2::LaunchTemplate",
+      "Properties": {
+        "LaunchTemplateData": {
+          "ImageId": {
+            "Ref": "ImageId"
+          },
+          "InstanceType": {
+            "Ref": "WorkerType"
+          },
+          "IamInstanceProfile": {
+            "Name": {
+              "Ref": "InstanceProfile"
+            }
+          },
+          "SecurityGroupIds": [
+            {
+              "Ref": "WorkerSG"
+            }
+          ],
+          "MetadataOptions": {
+            "HttpTokens": "required",
+            "HttpPutResponseHopLimit": 2
+          },
+          "BlockDeviceMappings": [
+            {
+              "DeviceName": "/dev/sda1",
+              "Ebs": {
+                "VolumeSize": 40,
+                "VolumeType": "gp3",
+                "Encrypted": true,
+                "DeleteOnTermination": true
+              }
+            }
+          ],
+          "UserData": {
+            "Fn::Base64": {
+              "Fn::Join": [
+                "",
+                [
+                  "#!/bin/bash\nset -euo pipefail\napt-get update\napt-get install -y docker.io python3-boto3 ca-certificates curl\nsystemctl enable --now docker\nmkdir -p /opt/studio\ncat > /opt/studio/config.json <<'JSON'\n{",
+                  "\"role\":\"",
+                  "worker",
+                  "\"",
+                  ",",
+                  "\"region\":\"",
+                  {
+                    "Ref": "AWS::Region"
+                  },
+                  "\"",
+                  ",",
+                  "\"secret_prefix\":\"",
+                  {
+                    "Ref": "SecretPrefix"
+                  },
+                  "\"",
+                  ",",
+                  "\"repo\":\"",
+                  {
+                    "Fn::GetAtt": [
+                      "WorkerRepo",
+                      "RepositoryUri"
+                    ]
+                  },
+                  "\"",
+                  ",",
+                  "\"release\":\"",
+                  {
+                    "Ref": "Release"
+                  },
+                  "\"",
+                  ",",
+                  "\"queue\":\"",
+                  {
+                    "Ref": "Jobs"
+                  },
+                  "\"",
+                  ",",
+                  "\"dlq\":\"",
+                  {
+                    "Ref": "DeadLetters"
+                  },
+                  "\"",
+                  ",",
+                  "\"staging\":\"",
+                  {
+                    "Ref": "Staging"
+                  },
+                  "\"",
+                  ",",
+                  "\"published\":\"",
+                  {
+                    "Ref": "Published"
+                  },
+                  "\"",
+                  ",",
+                  "\"backend\":\"",
+                  {
+                    "Fn::Sub": "https://${OriginDomain}"
+                  },
+                  "\"",
+                  ",",
+                  "\"public\":\"",
+                  {
+                    "Fn::Sub": "https://${Distribution.DomainName}"
+                  },
+                  "\"",
+                  ",",
+                  "\"db_host\":\"",
+                  {
+                    "Fn::GetAtt": [
+                      "Database",
+                      "Endpoint.Address"
+                    ]
+                  },
+                  "\"",
+                  ",",
+                  "\"db_user\":\"",
+                  {
+                    "Ref": "DbUser"
+                  },
+                  "\"",
+                  ",",
+                  "\"log_group\":\"",
+                  {
+                    "Ref": "Logs"
+                  },
+                  "\"",
+                  "}\nJSON\ncat > /opt/studio/bootstrap.py <<'PY'\n\"\"\"Runs on EC2 via user-data. Secrets never appear in user-data or shell arguments.\"\"\"\nimport base64\nimport json\nimport os\nimport subprocess\nfrom pathlib import Path\nimport boto3\n\nc=json.loads(Path('/opt/studio/config.json').read_text())\nsession=boto3.Session(region_name=c['region'])\nssm=session.client('ssm')\ndef secret(name): return ssm.get_parameter(Name=c['secret_prefix']+'/'+name,WithDecryption=True)['Parameter']['Value']\nenv={'AWS_REGION':c['region'],'QUEUE_URL':c['queue'],'STAGING_BUCKET':c['staging'],\n     'WORKER_TOKEN':secret('worker-token'),'DATA_DIR':'/data'}\nif c['role']=='api':\n    env.update(DB_HOST=c['db_host'],DB_USER=c['db_user'],DB_NAME='studio',DB_PASSWORD=secret('db-password'),\n               DB_SSL_CA='/certs/global-bundle.pem',PUBLISHED_BUCKET=c['published'],DLQ_URL=c['dlq'],\n               COOKIE_SECURE='1',PUBLIC_ORIGIN=c['public'],ORIGIN_SECRET=secret('origin-secret'))\nelse: env.update(BACKEND_URL=c['backend'],HF_HOME='/models',CPU_THREADS='2')\npath=Path('/opt/studio/runtime.env')\nfd=os.open(path,os.O_CREAT|os.O_WRONLY|os.O_TRUNC,0o600)\nwith os.fdopen(fd,'w') as f: f.write('\\n'.join(k+'='+v for k,v in env.items())+'\\n')\nauth=session.client('ecr').get_authorization_token()['authorizationData'][0]\nuser,password=base64.b64decode(auth['authorizationToken']).decode().split(':',1)\nsubprocess.run(['docker','login','--username',user,'--password-stdin',auth['proxyEndpoint']],input=password.encode(),check=True,stdout=subprocess.DEVNULL)\nimage=c['repo']+':'+c['release']\nsubprocess.run(['docker','pull',image],check=True)\nPath('/opt/studio/certs').mkdir(exist_ok=True)\nif c['role']=='api': subprocess.run(['curl','--fail','--proto','=https','-o','/opt/studio/certs/global-bundle.pem','https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem'],check=True)\nsubprocess.run(['docker','rm','-f','studio'],check=False,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\nargs=['docker','run','-d','--name','studio','--restart','unless-stopped','--env-file',str(path),\n      '--log-driver','awslogs','--log-opt','awslogs-region='+c['region'],'--log-opt','awslogs-group='+c['log_group'],\n      '--log-opt','awslogs-stream='+c['role']+'-'+os.uname().nodename,\n      '-v','studio-data:/data','-v','model-cache:/models']\nif c['role']=='api': args+=['-p','8000:8000','-v','/opt/studio/certs:/certs:ro',image]\nelse: args += [image,'python','-m','app.cloud_worker']\nsubprocess.run(args,check=True)\n\nPY\npython3 /opt/studio/bootstrap.py\n"
+                ]
+              ]
+            }
+          }
+        }
+      },
+      "Condition": "Compute"
+    },
+    "WorkerGroup": {
+      "Type": "AWS::AutoScaling::AutoScalingGroup",
+      "Properties": {
+        "VPCZoneIdentifier": {
+          "Ref": "AppSubnets"
+        },
+        "MinSize": "1",
+        "MaxSize": "1",
+        "DesiredCapacity": "1",
+        "LaunchTemplate": {
+          "LaunchTemplateId": {
+            "Ref": "WorkerLaunch"
+          },
+          "Version": {
+            "Fn::GetAtt": [
+              "WorkerLaunch",
+              "LatestVersionNumber"
+            ]
+          }
+        },
+        "HealthCheckGracePeriod": 900,
+        "Tags": [
+          {
+            "Key": "Project",
+            "Value": {
+              "Ref": "AWS::StackName"
+            },
+            "PropagateAtLaunch": true
+          }
+        ]
+      },
+      "Condition": "Compute",
+      "DependsOn": "Listener",
+      "UpdatePolicy": {
+        "AutoScalingRollingUpdate": {
+          "MinInstancesInService": 0,
+          "MaxBatchSize": 1,
+          "PauseTime": "PT15M"
+        }
+      }
+    },
+    "ApiScaling": {
+      "Type": "AWS::AutoScaling::ScalingPolicy",
+      "Properties": {
+        "AutoScalingGroupName": {
+          "Ref": "ApiGroup"
+        },
+        "PolicyType": "TargetTrackingScaling",
+        "TargetTrackingConfiguration": {
+          "TargetValue": 60,
+          "PredefinedMetricSpecification": {
+            "PredefinedMetricType": "ASGAverageCPUUtilization"
+          }
+        }
+      },
+      "Condition": "Compute"
+    }
+  },
+  "Outputs": {
+    "Website": {
+      "Value": {
+        "Fn::Sub": "https://${Distribution.DomainName}"
+      }
+    },
+    "AlbDns": {
+      "Value": {
+        "Fn::GetAtt": [
+          "Alb",
+          "DNSName"
+        ]
+      }
+    },
+    "FrontendBucket": {
+      "Value": {
+        "Ref": "Frontend"
+      }
+    },
+    "StagingBucket": {
+      "Value": {
+        "Ref": "Staging"
+      }
+    },
+    "PublishedBucket": {
+      "Value": {
+        "Ref": "Published"
+      }
+    },
+    "QueueUrl": {
+      "Value": {
+        "Ref": "Jobs"
+      }
+    },
+    "DlqUrl": {
+      "Value": {
+        "Ref": "DeadLetters"
+      }
+    },
+    "DatabaseId": {
+      "Value": {
+        "Ref": "Database"
+      }
+    },
+    "ApiRepository": {
+      "Value": {
+        "Fn::GetAtt": [
+          "ApiRepo",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "WorkerRepository": {
+      "Value": {
+        "Fn::GetAtt": [
+          "WorkerRepo",
+          "RepositoryUri"
+        ]
+      }
+    },
+    "DistributionId": {
+      "Value": {
+        "Ref": "Distribution"
+      }
+    }
+  }
+}

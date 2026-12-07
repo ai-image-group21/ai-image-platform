@@ -6,6 +6,13 @@
 
 ## ADDED Requirements
 
+### Requirement: DEP-07 原提案服務分工
+正式 AWS 部署 MUST 使用 CloudFront／S3 靜態前端、HTTPS ALB、跨 AZ EC2 backend Auto Scaling、RDS MySQL、SQS／DLQ、CPU worker 及分開的私人 staging／published S3。只有 backend 能連 RDS；worker 經驗證介面取得租約並回報結果。SQLite 僅供本機開發，DynamoDB 不屬此專案正式架構。
+
+#### Scenario: 檢查正式部署
+- **WHEN** 審閱雲端模板與部署結果
+- **THEN** 具備原提案的服務分工；RDS 不公開、3306 僅 backend 可達、worker 不取得 DB 密碼；省額度關閉 Multi-AZ 等差異必須明列，不能視為完整 HA 驗收。
+
 ### Requirement: DEP-01 環境與預算檢查
 部署工具 SHALL 在建立資源前檢查帳戶、區域、暫時憑證期限、角色、服務與機型可用性、配額、網路及預算設定，區分通過、拒絕與未知；未知不得宣稱通過。預檢預設唯讀，必要的資源探測須另列建立與清理範圍。
 
