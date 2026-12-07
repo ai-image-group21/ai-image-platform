@@ -1,0 +1,61 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Group21 CPU development host, no inbound access, existing SSM instance profile required
+Parameters:
+  VpcId:
+    Type: AWS::EC2::VPC::Id
+  SubnetId:
+    Type: AWS::EC2::Subnet::Id
+    Description: Public subnet in the selected VPC, with internet gateway route for outbound SSM/model download
+  ImageId:
+    Type: AWS::EC2::Image::Id
+    Description: Verified Ubuntu 24.04 amd64 AMI with SSM agent in your Lab region
+  InstanceType:
+    Type: String
+    Description: Lab-approved x86 CPU instance; benchmark memory before production
+  InstanceProfile:
+    Type: String
+    Description: Existing EC2 instance profile NAME (not role ARN), allowed by Lab, with SSM permissions
+Resources:
+  SecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: No inbound ports; access through SSM only
+      VpcId: !Ref VpcId
+      SecurityGroupEgress:
+        - IpProtocol: '-1'
+          CidrIp: 0.0.0.0/0
+  Host:
+    Type: AWS::EC2::Instance
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: !Ref InstanceType
+      IamInstanceProfile: !Ref InstanceProfile
+      MetadataOptions:
+        HttpTokens: required
+      NetworkInterfaces:
+        - DeviceIndex: '0'
+          AssociatePublicIpAddress: true
+          SubnetId: !Ref SubnetId
+          GroupSet: [!Ref SecurityGroup]
+      BlockDeviceMappings:
+        - DeviceName: /dev/sda1
+          Ebs:
+            VolumeSize: 40
+            VolumeType: gp3
+            Encrypted: true
+            DeleteOnTermination: false
+      Tags:
+        - Key: Project
+          Value: ai-image-platform
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          set -euo pipefail
+          apt-get update
+          apt-get install -y docker.io docker-compose-v2 python3 unzip
+          systemctl enable --now docker
+Outputs:
+  InstanceId:
+    Value: !Ref Host
+  Access:
+    Value: Use AWS SSM port forwarding to instance port 8000. No public website is exposed.

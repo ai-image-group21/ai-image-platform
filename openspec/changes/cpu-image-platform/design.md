@@ -1,5 +1,7 @@
 # Design
 
+> 2026-12-07 實作階段補充：使用者已要求開始開發；第一版採隔離的單機 Compose／SQLite／原生 JS 工作區，詳見專案 `docs/IMPLEMENTATION.md` 與 `docs/DEPLOY.zh-TW.md`。下列 AWS 多服務設計仍是正式部署的目標，尚未落地；本機開發不代表通過 Lab 關卡。
+
 ## Context
 
 動機見 [proposal.md](proposal.md)。本機為 2026-12-04 新建立的規格目錄，沒有可沿用的應用程式或部署腳本；未與遠端儲存庫同步。本次不建立雲端資源、不操作瀏覽器，也未取得實際 Lab 的服務限制、額度與機型資料。

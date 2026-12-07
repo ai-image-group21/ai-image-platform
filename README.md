@@ -1,6 +1,19 @@
 # 第 21 組 CPU 圖片生成平台
 
-目前是 **OpenSpec 規劃階段**，日期 2026-12-04。尚未實作程式、進行 AWS 測試或部署，也尚未將本機內容同步到目標 GitHub repo。
+目前已有 **CPU 單機開發版程式碼**，更新日期 2026-12-07。本機分支 `feat/cpu-image-mvp`；尚未進行 AWS 部署或模型實測，尚未同步 GitHub。
+
+先讀 [部署與模型指南](docs/DEPLOY.zh-TW.md) 及 [本版範圍與驗證](docs/IMPLEMENTATION.md)。程式包含 FastAPI、持久化 SQLite 任務、SD-Turbo CPU worker、繁中圖片工作區、Docker Compose 與可選 EC2 模板。
+
+Docker 引擎啟動後，在此目錄執行：
+
+```text
+python deploy_cli.py preflight
+python deploy_cli.py deploy
+docker compose exec api python -m app.admin alice
+python deploy_cli.py status
+```
+
+確認 workerReady 後開啟 http://localhost:8000 。本版為 localhost／SSM 私人開發服務，尚未提供公開 HTTPS 網址。測試命令：`.venv/Scripts/python -m pytest -q`。
 
 最重要的方向：AWS Academy Learner Lab 上執行 CPU 圖片模型；部署快速可重現、啟停恢復方便、操作結果可驗證。不使用 GPU、外部生成 API 或額外付費訂閱。AWS 資源仍會消耗課程額度，必須先核對預算。
 
@@ -27,6 +40,6 @@ openspec.cmd status --change cpu-image-platform
 openspec.cmd validate cpu-image-platform --strict
 ```
 
-使用標準 `spec-driven` schema，本次以 CLI 完成需求文件，未註冊新的 `/spec` 指令或改寫全域技能。使用者可另行要求依規格實作；設計中的 `deploy_cli` 是未實作的未來操作介面。
+使用標準 `spec-driven` schema，未註冊新的 `/spec` 指令或改寫全域技能。目前 `deploy_cli` 管理單機 Compose；原設計的雲端自動部署、回滾與完整驗收仍待實作，不應將兩者混為一談。
 
 目標儲存庫：https://github.com/ai-image-group21/ai-image-platform 。本機資料夾不是已驗證的遠端 clone；同步前須先檢查遠端內容與權限。預定協作者為專案持有人、lktruc 與 Zdetrembleur，本次沒有變更 GitHub 成員或權限。

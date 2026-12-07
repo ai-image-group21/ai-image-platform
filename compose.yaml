@@ -1,0 +1,27 @@
+services:
+  api:
+    build:
+      context: .
+      target: api
+    ports: ["127.0.0.1:8000:8000"]
+    volumes: ["studio-data:/data"]
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/api/health')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+  worker:
+    build:
+      context: .
+      target: worker
+    volumes: ["studio-data:/data", "model-cache:/models"]
+    environment:
+      CPU_THREADS: "${CPU_THREADS:-2}"
+      HF_HUB_DISABLE_TELEMETRY: "1"
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+volumes:
+  studio-data:
+  model-cache:
