@@ -1,0 +1,11 @@
+# CPU Image Platform
+
+- This is an independent project in the VTuber collection. Keep its dependencies and history separate; do not change root launchers or other projects.
+- Current phase: OpenSpec planning only. Active change: `openspec/changes/cpu-image-platform`. Do not represent planned features or tasks as implemented.
+- Primary requirement: simple, reproducible AWS Academy Learner Lab deployment and daily operation. Inference must run on AWS CPU. No GPU, external image-generation APIs, paid subscriptions, or training in this MVP.
+- Validate actual Lab permissions, budget, instance availability, course requirements, and CPU performance before committing to infrastructure. Do not assume LabRole, a region, a specific instance, or free AWS usage.
+- Preserve the user's prohibition on desktop/browser control unless they explicitly authorize it. Prefer file operations, CLI, and suitable APIs. This instruction is not permission to deploy resources.
+- Keep credentials, session tokens, model weights, generated images, and signed URLs out of Git and logs.
+- This local folder has not been verified as a clone of the target GitHub repository. Inspect remote state before synchronization and preserve existing changes.
+- Use `ui-ux-pro-max` and `frontend-design` when implementing the UI; document waiting/error states, keyboard access, responsive behavior, and performance. Ask for explicit browser-operation authorization before browser-based validation.
+- Keep user-facing documentation in Traditional Chinese; retain OpenSpec structural headings and normative SHALL/MUST keywords.
