@@ -114,3 +114,16 @@ sudo docker compose up -d worker
 - Docker Engine 未啟動，因此 Linux 映像建置與容器內實際生成尚未驗證。
 - 未連入 AWS，CloudFormation、SSM、預算與效能均待 Lab 驗證；沒有建立雲端資源。
 - GitHub connector 對目標 repo 回傳 404，分支與提交目前只有本機。修復權限後須先 fetch 比較歷史，不可直接 force push。
+
+## 本機會員與社群預覽
+
+以 PowerShell 在專案目錄啟動開發版。已有虛擬環境時可直接使用下列指令。
+
+```powershell
+$env:PREVIEW_MAIL='1'
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8011
+```
+
+開啟 http://localhost:8011，選 **Sign in → Create account**，填信箱並按 **Send verification code**。用文字編輯器開啟 `data/preview-mail/` 最新的 .eml，或雙擊用郵件程式讀取，輸入六位碼、帳號及至少十二字元的密碼。此模式只供本機單人預覽，請保持綁定 loopback。要寄送真信或開啟 Google，依 AWS 指南的「會員服務」提供環境變數後重啟 API。
+
+生成結果預設私人。My images → Publish 可加說明並公開；Community 中的作者名稱可開啟該作者的公開創作歷程。Unpublish 會移除貼文、讚與留言；24 小時分享連結需另按 Revoke links。作品沿用建立日起七天的保留期限。AWS 已核發的圖片下載網址最長五分鐘後失效。

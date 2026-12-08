@@ -4,11 +4,13 @@
 
 先看 [原提案核對](docs/ARCHITECTURE-REVIEW.zh-TW.md) 與 [正式 AWS 部署指南](docs/AWS-DEPLOY.zh-TW.md)。正式部署指令為 `python aws_deploy.py preflight --config lab.json` 與 `python aws_deploy.py deploy --config lab.json --release <唯一版本>`。尚未實際部署／驗證 AWS，禁止將模板通過視為網站已上線。
 
+首頁的雙語標題可編輯 `web/app.js` 開頭的 `homeHeadlines`。Folio 首頁、Studio 與 Community 預設使用英文，可在頁首切換繁體中文。選擇 Sign in → Create account 以信箱驗證碼註冊；部署者設定 Google 後也可直接登入或在 Profile 連結。生成結果進入私人圖庫，作者可逐張加入社群、下架及分享。帳號服務設定見 [AWS 部署指南](docs/AWS-DEPLOY.zh-TW.md#會員服務)。
+
 以下 Compose 與 SQLite 步驟只供本機開發，保留原資料與既有工作流程。
 
 目前已有 **CPU 單機開發版程式碼**，更新日期 2026-12-07。本機分支 `feat/cpu-image-mvp`；尚未進行 AWS 部署或模型實測，尚未同步 GitHub。
 
-先讀 [部署與模型指南](docs/DEPLOY.zh-TW.md) 及 [本版範圍與驗證](docs/IMPLEMENTATION.md)。程式包含 FastAPI、持久化 SQLite 任務、SD-Turbo CPU worker、繁中圖片工作區、Docker Compose 與可選 EC2 模板。
+先讀 [部署與模型指南](docs/DEPLOY.zh-TW.md) 及 [本版範圍與驗證](docs/IMPLEMENTATION.md)。程式包含 FastAPI、持久化 SQLite 任務、SD-Turbo CPU worker、雙語圖片工作區、Docker Compose 與可選 EC2 模板。
 
 Docker 引擎啟動後，在此目錄執行：
 

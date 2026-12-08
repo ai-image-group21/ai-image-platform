@@ -121,7 +121,7 @@ class Deploy:
             self.client('ecr').put_image(repositoryName=repository,imageManifest=manifest,imageTag=release)
         s3=self.client('s3')
         for file in (ROOT/'web').iterdir():
-            mime={'.html':'text/html','.css':'text/css','.js':'application/javascript'}[file.suffix]
+            mime={'.html':'text/html','.css':'text/css','.js':'application/javascript','.webp':'image/webp'}[file.suffix]
             s3.upload_file(str(file),out['FrontendBucket'],'releases/'+release+'/'+file.name,ExtraArgs={'ContentType':mime,'CacheControl':'max-age=300'})
         print('DNS CNAME required:',self.c['parameters']['OriginDomain'],'->',out['AlbDns'])
         self.apply(release,True,origin)

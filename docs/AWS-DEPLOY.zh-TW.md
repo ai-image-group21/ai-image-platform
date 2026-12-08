@@ -1,6 +1,6 @@
 # 原提案架構：AWS 部署與維運
 
-本指南取代以 SQLite／單機 EC2 當正式架構的做法。正式路徑保留 CloudFront／S3、HTTPS ALB、EC2 backend ASG、RDS MySQL、SQS／DLQ、CPU worker、staging／published S3、ECR 及 CloudWatch。模型仍為 SD-Turbo，CPU float32，512×512、1 step；實際速度尚未通過 Lab 實測。
+本指南取代以 SQLite／單機 EC2 當正式架構的做法。正式路徑保留 CloudFront／S3、HTTPS ALB、EC2 backend ASG、RDS MySQL、SQS／DLQ、CPU worker、staging／published S3、ECR 及 CloudWatch。模型仍為 SD-Turbo，CPU float32，預設 512×512、1 step，可選 384×512 或 512×384 與兩步採樣；實際速度尚未通過 Lab 實測。
 
 ## 1. 一次準備
 
@@ -31,6 +31,18 @@ python aws_deploy.py status --config lab.json
 第一次部署輸出 `OriginDomain -> AlbDns` 後，在你的 DNS 提供者建立該 CNAME。工具不控制 DNS、也不操作瀏覽器。DNS 未完成時容器／worker 可能尚未可用；完成 CNAME 後等候 DNS 生效，再查 status。必要時用相同 release 重跑。相同來源摘要可重用 ECR image；修改程式後必須用新 release，避免不可覆寫 tag 衝突。
 
 `status` 會讀取 CloudFront 的 `/api/health`。`workerReady=false`、網路失敗或 stack 尚未就緒會回非零狀態；**stack CREATE_COMPLETE 不等於應用完成驗收**。首次模型下載與冷載入可能很久，請查 CloudWatch worker log。不要用假圖通過驗收。
+
+## 會員服務
+
+在第一次部署前，可於部署設定的 region 建立名為 `<SecretPrefix>/member-auth` 的 SSM Standard SecureString。值是一個 JSON 物件，欄位均為字串。只有 API 容器讀取這組設定。既有 backend 若更新設定，逐台執行 `sudo python3 /opt/studio/bootstrap.py` 套用到容器。更新程式本身請發布新 release。請勿把密碼寫入 Git、user-data 或命令列。
+
+| 功能 | 設定 | 驗收 |
+| --- | --- | --- |
+| Google 登入／連結 | `GOOGLE_CLIENT_ID` 填 Web application OAuth client ID。在該用戶端的 Authorized JavaScript origins 登錄網站的完整 HTTPS origin。本機測試另加實際開啟的 origin，例如 `http://localhost:8011`。 | 從 Sign in 使用 Google，再開 Profile 確認已連結。相同信箱的既有會員需先登入再連結。 |
+| 信箱註冊 | 填 `MAIL_FROM`、`SMTP_HOST`、`SMTP_PORT`（預設 587），以及供應商要求的 `SMTP_USER`、`SMTP_PASSWORD`。使用支援 STARTTLS 的既有教學或校方郵件服務，backend 子網需可連至 SMTP。 | 從 Sign in → Create account 寄信，以六位碼完成註冊。有效十分鐘，每個信箱一分鐘可寄一次。 |
+| 示範帳戶 | 可用下節的管理指令預建。 | 不必開通郵件供應商即可登入。 |
+
+若選擇 Amazon SES，須先驗證寄件身分；sandbox 模式亦限制收件身分。實際權限、額度與寄信費用依課程帳戶及供應商決定。[SES 寄信條件](https://docs.aws.amazon.com/ses/latest/APIReference/API_SendEmail.html) · [Google 身分驗證](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
 
 ## 3. 建立帳戶與驗收
 

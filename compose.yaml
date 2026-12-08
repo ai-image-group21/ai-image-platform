@@ -3,6 +3,13 @@ services:
     build:
       context: .
       target: api
+    environment:
+      - GOOGLE_CLIENT_ID
+      - SMTP_HOST
+      - SMTP_PORT
+      - SMTP_USER
+      - SMTP_PASSWORD
+      - MAIL_FROM
     ports: ["127.0.0.1:8000:8000"]
     volumes: ["studio-data:/data"]
     restart: unless-stopped

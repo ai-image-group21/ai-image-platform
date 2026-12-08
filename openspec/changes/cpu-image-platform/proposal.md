@@ -10,7 +10,7 @@
 - 先驗證實際 Learner Lab 的權限、可用 CPU 機型、預算與模型速度，再定案雲端配置；不把「無 GPU」宣稱為 AWS 零費用。
 - 提供統一部署入口，包含環境檢查、部署、狀態、端到端驗證、停止、恢復、回滾與清理；暫時憑證更新不須改程式。
 - 限制佇列與單人使用量，處理重複訊息、工作中斷與模型失敗；不以假進度或模擬圖片通過驗收。
-- 採用已安裝的 ui-ux-pro-max、frontend-design 指引，建立輕量、繁體中文、可鍵盤操作的圖片工作區。
+- 採用已安裝的 ui-ux-pro-max、frontend-design 指引，建立輕量、英文與繁體中文雙語、可鍵盤操作的圖片工作區。
 - 依使用者確認保留原 PDF 的 ALB、RDS MySQL、EC2 Auto Scaling、跨 AZ 後端、SQS／DLQ 與 staging／published S3 分工；只把影片與 GPU 改為圖片與 CPU。省額度模式的 HA 差異須明列。
 
 ## Capabilities

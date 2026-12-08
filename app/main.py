@@ -13,7 +13,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .admin import password_hash
 from .store import DATA, MODEL, REVISION, db, init
-from . import cloud
+from . import cloud, members, community
+from typing import Literal
 
 def digest(value):
     return hashlib.sha256(value.encode()).hexdigest()
@@ -23,6 +24,7 @@ async def lifespan(app):
     if cloud.enabled() and not os.getenv('DB_HOST'):
         raise RuntimeError('Cloud deployment requires RDS MySQL; refusing SQLite fallback')
     init()
+    members.initialize()
     stop = cloud.start_dispatcher() if cloud.enabled() else None
     try:
         yield
@@ -48,12 +50,14 @@ async def security(request, call_next):
     response = await call_next(request)
     response.headers['Cache-Control'] = 'no-store'
     response.headers['X-Content-Type-Options'] = 'nosniff'
-    response.headers['Referrer-Policy'] = 'no-referrer'
-    response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' https://*.amazonaws.com; style-src 'self'; script-src 'self'; frame-ancestors 'none'"
+    response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
+    response.headers['Content-Security-Policy'] = "default-src 'self'; img-src 'self' https://*.amazonaws.com; style-src 'self' https://accounts.google.com/gsi/style; script-src 'self' https://accounts.google.com/gsi/client; frame-src https://accounts.google.com; connect-src 'self' https://accounts.google.com; frame-ancestors 'none'"
     return response
 
 def user(request: Request):
     token = request.cookies.get('session', '')
+    if not token:
+        raise HTTPException(401, '請先登入')
     with db() as c:
         row = c.execute('SELECT owner FROM sessions WHERE token=? AND expires>?', (digest(token), time.time())).fetchone()
     if not row:
@@ -78,12 +82,18 @@ def login(body: Login, request: Request, response: Response):
     computed = password_hash(body.password, row['salt'] if row else '00'*16)
     if not row or not secrets.compare_digest(computed, row['password']):
         raise HTTPException(401, '帳號或密碼不正確')
+    with db() as c:
+        c.execute('DELETE FROM login_attempts WHERE key=?', (key,))
+    return issue_session(body.username,response)
+
+def issue_session(owner,response):
+    now=time.time()
     token = secrets.token_urlsafe(32)
     with db() as c:
         c.execute('DELETE FROM sessions WHERE expires<?', (now,))
-        c.execute('INSERT INTO sessions VALUES(?,?,?)', (digest(token), body.username, now+28800))
+        c.execute('INSERT INTO sessions VALUES(?,?,?)', (digest(token), owner, now+28800))
     response.set_cookie('session', token, httponly=True, samesite='strict', secure=os.getenv('COOKIE_SECURE', '0') == '1', max_age=28800)
-    return {'username': body.username}
+    return {'username': owner}
 
 @app.post('/api/logout')
 def logout(request: Request, response: Response):
@@ -104,6 +114,9 @@ def health():
     return {'api': 'ok', 'workerReady': ready, 'model': MODEL, 'revision': REVISION}
 
 class Generate(BaseModel):
+    style: Literal['natural','cinematic','woodcut','watercolor'] = 'natural'
+    shape: Literal['square','portrait','landscape'] = 'square'
+    steps: Literal[1,2] = 1
     prompt: str = Field(min_length=1, max_length=500)
     seed: int = Field(default=0, ge=0, le=2147483647)
 
@@ -112,7 +125,10 @@ def create_job(body: Generate, owner=Depends(user), idempotency_key: str = Heade
     prompt = body.prompt.strip()
     if not prompt:
         raise HTTPException(422, '請輸入提示')
-    payload = json.dumps([prompt, body.seed])
+    params = [prompt, body.seed]
+    if (body.style,body.shape,body.steps)!=('natural','square',1):
+        params.append({'style':body.style,'shape':body.shape,'steps':body.steps})
+    payload = json.dumps(params)
     now = time.time()
     with db() as c:
         old = c.execute('SELECT * FROM jobs WHERE owner=? AND request_key=?', (owner, idempotency_key)).fetchone()
@@ -135,7 +151,7 @@ def create_job(body: Generate, owner=Depends(user), idempotency_key: str = Heade
 @app.get('/api/jobs')
 def jobs(offset: int = 0, owner=Depends(user)):
     with db() as c:
-        rows = c.execute("SELECT * FROM jobs WHERE owner=? AND status!='deleted' ORDER BY created DESC LIMIT 20 OFFSET ?", (owner,max(0,offset))).fetchall()
+        rows = c.execute("SELECT jobs.*, EXISTS(SELECT 1 FROM posts WHERE job=jobs.id) AS published FROM jobs WHERE owner=? AND status!='deleted' ORDER BY created DESC LIMIT 20 OFFSET ?", (owner,max(0,offset))).fetchall()
     return [dict(r) for r in rows]
 
 def owned(c, job_id, owner):
@@ -186,8 +202,12 @@ def delete(job_id: str, owner=Depends(user)):
         if row['status'] in ('running','queued'):
             raise HTTPException(409, '請等待任務結束後刪除')
         c.execute("UPDATE jobs SET status='deleted' WHERE id=?", (job_id,))
+        for table in ('posts','comments','post_likes'):
+            c.execute(f'DELETE FROM {table} WHERE job=?',(job_id,))
         c.execute('DELETE FROM shares WHERE job=?', (job_id,))
     if not cloud.enabled(): (DATA/'images'/f'{job_id}.png').unlink(missing_ok=True)
     return {'ok': True}
 
+app.include_router(members.routes(user,issue_session))
+app.include_router(community.routes(user))
 app.mount('/', StaticFiles(directory=Path(__file__).parent.parent/'web', html=True), name='web')

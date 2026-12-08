@@ -33,3 +33,9 @@ PyMySQL==1.2.4
 cryptography==51.0.1
 cffi==2.1.1
 pycparser==3.12
+Pillow==13.0.0
+google-auth==2.63.3
+pyasn1==0.6.5
+pyasn1_modules==0.4.2
+requests==2.34.2
+charset-normalizer==3.5.3

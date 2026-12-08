@@ -1,5 +1,6 @@
 """One durable worker. Model runs in a reusable, killable CPU-only subprocess."""
 import multiprocessing as mp
+import json
 import os
 import time
 from filelock import FileLock
@@ -18,8 +19,12 @@ def inference(pipe):
             job = pipe.recv()
             started = time.monotonic()
             generator = torch.Generator(device='cpu').manual_seed(job['seed'])
+            params = json.loads(job.get('payload','[]'))
+            options = params[2] if len(params)>2 else {}
+            width,height = {'portrait':(384,512),'landscape':(512,384),'square':(512,512)}[options.get('shape','square')]
+            suffix = {'natural':'','cinematic':', cinematic lighting, film still','woodcut':', woodcut print, engraved lines','watercolor':', watercolor on textured paper'}[options.get('style','natural')]
             with torch.inference_mode():
-                result = model(prompt=job['prompt'], generator=generator, num_inference_steps=1, guidance_scale=0.0, width=512, height=512)
+                result = model(prompt=job['prompt']+suffix, generator=generator, num_inference_steps=options.get('steps',1), guidance_scale=0.0, width=width, height=height)
             if getattr(result, 'nsfw_content_detected', None) and any(result.nsfw_content_detected):
                 pipe.send(('failed', '內容未通過模型檢查'))
                 continue

@@ -16,6 +16,16 @@ if c['role']=='api':
     env.update(DB_HOST=c['db_host'],DB_USER=c['db_user'],DB_NAME='studio',DB_PASSWORD=secret('db-password'),
                DB_SSL_CA='/certs/global-bundle.pem',PUBLISHED_BUCKET=c['published'],DLQ_URL=c['dlq'],
                COOKIE_SECURE='1',PUBLIC_ORIGIN=c['public'],ORIGIN_SECRET=secret('origin-secret'))
+    try:
+        member_auth=json.loads(secret('member-auth'))
+    except ssm.exceptions.ParameterNotFound:
+        member_auth={}
+    for key in ('GOOGLE_CLIENT_ID','MAIL_FROM','SMTP_HOST','SMTP_PORT','SMTP_USER','SMTP_PASSWORD'):
+        if key in member_auth:
+            value=member_auth[key]
+            if not isinstance(value,str) or any(char in value for char in ('\n','\r','\0')):
+                raise ValueError('Invalid member-auth setting: '+key)
+            env[key]=value
 else: env.update(BACKEND_URL=c['backend'],HF_HOME='/models',CPU_THREADS='2')
 path=Path('/opt/studio/runtime.env')
 fd=os.open(path,os.O_CREAT|os.O_WRONLY|os.O_TRUNC,0o600)
