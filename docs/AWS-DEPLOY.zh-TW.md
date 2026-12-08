@@ -1,6 +1,52 @@
 # 原提案架構：AWS 部署與維運
 
-本指南取代以 SQLite／單機 EC2 當正式架構的做法。正式路徑保留 CloudFront／S3、HTTPS ALB、EC2 backend ASG、RDS MySQL、SQS／DLQ、CPU worker、staging／published S3、ECR 及 CloudWatch。模型仍為 SD-Turbo，CPU float32，預設 512×512、1 step，可選 384×512 或 512×384 與兩步採樣；實際速度尚未通過 Lab 實測。
+本指南取代以 SQLite／單機 EC2 當正式架構的做法。正式路徑保留 CloudFront／S3、私有 ALB、EC2 backend ASG、RDS MySQL、SQS／DLQ、CPU worker、staging／published S3、ECR 及 CloudWatch。模型仍為 SD-Turbo，CPU float32，預設 512×512、1 step，可選 384×512 或 512×384 與兩步採樣；實際速度尚未通過 Lab 實測。
+
+第一次在空白 Learner Lab 建立環境時，先看 [Folio 從零部署手冊](AWS-FROM-ZERO.zh-TW.md)。已經有 VPC 和 Lab profile 時，可以從下面的速查開始。
+
+## 第一次部署速查
+
+一組展示環境只需要一位有 Lab 權限的組員從本機執行發布，其他組員用同一個 `Website` 網址及各自的網站帳號測試。以下各部分由同一個 CloudFormation stack 管理。
+
+| 部分 | 部署到哪裡 | 如何驗收 |
+| --- | --- | --- |
+| 網頁前端 | `web/` 上傳至前端 S3 的 `releases/<版本>/`，由 CloudFront 提供 HTTPS | 開啟 stack Outputs 的 `Website`，確認首頁、繁中切換及 Studio |
+| API 後端 | API 容器映像推至 ECR，由 ALB 後方的 EC2 Auto Scaling Group 執行 | 開啟 `Website/api/health`（把 Website 換成實際網址），確認 `api` 為 `ok` |
+| 帳號與資料庫 | API 首次啟動會在私有 RDS MySQL 建表，存放帳號、任務、貼文與互動 | 以兩個帳號登入，發布一張作品，以另一帳號留言 |
+| 任務與 CPU 模型 | SQS 排隊，另一個 EC2 群組執行 worker 映像，首次啟動下載 SD-Turbo；失敗訊息可進 DLQ | 等 `workerReady` 為 `true`，再從 Studio 提交英文提示，等到結果可下載 |
+| 生成圖片 | Worker 寫入 staging S3，後端將成功結果複製到 published S3 | 驗證私人圖庫可下載，主動發布後才會出現在社群。published 儲存桶也用來存私人圖庫的完成品 |
+| 會員登入與寄信 | 在 SSM Parameter Store 設定 Google 用戶端或 SMTP，API 讀取設定 | 用正式網站完成一次 Google 登入或收到一封真的驗證信，詳見下方「會員服務」 |
+
+### A. 在 AWS Academy 準備環境
+
+啟動 Learner Lab，核對剩餘額度、VPC 與兩個受支援的 AZ，以及建立 CloudFront VPC Origin 和其服務連結角色的權限。
+
+### B. 在自己的 Windows 電腦發布
+
+將 Lab 提供的三個短效欄位 `aws_access_key_id`、`aws_secret_access_key`、`aws_session_token` 放入本機 `%USERPROFILE%\.aws\credentials` 的 `[learner-lab]` 段落，保留其他 profile。憑證到期時更新同一段即可。[AWS 憑證檔與 named profile 說明](https://docs.aws.amazon.com/cli/latest/userguide/cli-configure-files.html)
+
+啟動 Docker Desktop 的 Linux engine，在本機 PowerShell 執行以下指令。已安裝相依套件時可略過安裝。
+
+```powershell
+Set-Location -LiteralPath 'C:\Users\林孟緯\Desktop\vtuber\projects\ai-image-platform'
+if (!(Test-Path .venv\Scripts\python.exe)) { py -3.13 -m venv .venv }
+$python = '.\.venv\Scripts\python.exe'
+& $python -m pip install -r requirements.txt
+if (!(Test-Path lab.json)) { Copy-Item lab.example.json lab.json }
+```
+
+先填完 `lab.json` 的實際值，並在下節清單中核對課程權限與預算。以下指令逐行執行，**預檢成功後才執行 deploy**。首次發布可用範例 release `folio-private-v1`，日後發布新版請換成該版 Git 提交或唯一標籤。
+
+```powershell
+& $python aws_deploy.py preflight --config lab.json
+& $python aws_deploy.py deploy --config lab.json --release folio-private-v1
+```
+
+### C. 驗收私有連線
+
+1. 核對 CloudFront VPC Origin 已部署，EC2 負載平衡器為 Internal，並確認後端 targets 已 healthy。
+2. 在本機執行 `& $python aws_deploy.py status --config lab.json`。從輸出的 `Website` 進入網站；若模型仍在冷啟動，查看 CloudWatch 的 worker 日誌，待就緒後重跑 status。
+3. 依上表測一張真實生成圖片。下課前等執行中的任務完成，再執行 `& $python aws_deploy.py stop --config lab.json`。下次使用時先更新 Lab 憑證，再執行 `resume` 與 `status`。停止後仍可能有 ALB 與儲存費；RDS 暫停滿七天會自動啟動。[AWS RDS 暫停說明](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html)
 
 ## 1. 一次準備
 
@@ -9,9 +55,9 @@
 將 `lab.example.json` 複製為忽略 Git 的 `lab.json`，填入實際 Lab 資料：
 
 - 帳號、region、Lab 暫時憑證所在 AWS profile、剩餘額度、預計時數與完整每小時費用估算。包含 ALB、兩個 backend、worker、RDS、EBS、S3、ECR、日誌、傳輸與既有 egress。範例數字全部為零，不能直接宣稱免費。
-- VPC 與三組 subnet：ALB 公用、app 私有、DB 私有，每組兩個 AZ，且同 VPC。App subnet 需已可存取 SSM／ECR／S3／SQS／套件來源及 Hugging Face；僅有 S3 endpoint 不足以下載模型。若沒有 egress，先核對課程允許且有預算的網路配置，不自動建立 NAT。
+- VPC 與兩組私有 subnet（ALB 與 EC2 共用 app 子網，RDS 使用 DB 子網），每組兩個 AZ，且同 VPC。App subnet 需已可存取 SSM／ECR／S3／SQS／套件來源及 Hugging Face；僅有 S3 endpoint 不足以下載模型。若沒有 egress，先核對課程允許且有預算的網路配置，不自動建立 NAT。
 - Lab 允許的 x86 CPU 機型、Ubuntu 24.04 amd64＋SSM AMI、可用 RDS MySQL engine version／class、既有 EC2 instance profile 名稱。
-- **既有／課程／可合法控制的免費子網域及同 region 已核發 ACM 憑證**，用於 ALB。CloudFront 使用免費預設 HTTPS 網址；ALB 預設網域不能由你直接申請自有 ACM 憑證。沒有 DNS／憑證時屬實際前置缺口，不購買網域、不自動開 HTTP。
+- VPC 附加 IGW。ALB 與 worker 使用私有 app 子網。北維吉尼亞避開 `use1-az3`。由工具自動查出 CloudFront origin-facing IPv4 prefix list，其安全群組規則配額權重為 55。另有一條 worker 的入口規則。
 - 既有 profile 必須允許 SSM、讀 SecureString、ECR pull、CloudWatch logs，並讓 backend 存取 SQS／S3、worker 存取 SQS／staging。部署端另需 CloudFormation／EC2／ASG／ALB／RDS／CloudFront／ECR／S3／SSM／PassRole 等實際權限。工具不會新建 IAM user 或 role。
 
 先核對課程允許清單與 CPU benchmark 後，才把 `lab_eligibility_confirmed` 改為 true。這個人工確認不是工具自動證明。每次 Lab 重啟更新本機短效 credentials，不放入 JSON、Git 或 GitHub Secrets。
@@ -24,13 +70,13 @@ python aws_deploy.py deploy --config lab.json --release <唯一Git版本>
 python aws_deploy.py status --config lab.json
 ```
 
-`preflight` 為唯讀：核對 account、budget、subnet/AZ、CPU 架構、AMI、RDS engine/class、ACM 網域及既有 profile，並驗證 template。唯讀檢查不代表 Create／PassRole／網路出口都成功；未知或拒絕要修正，不能當作通過。
+`preflight` 為唯讀：核對 account、budget、subnet/AZ、CPU 架構、AMI、RDS engine/class、IGW、私有路由、CloudFront IPv4 prefix list 與既有 profile，並驗證 template。唯讀檢查不代表 Create／PassRole／網路出口都成功；未知或拒絕要修正，不能當作通過。
 
 `deploy` **會建立消耗 Lab 額度的資源**：先本地建置 images；第一次建立 foundation stack（暫不啟動 compute），準備 SSM SecureString、ECR images 與版本化前端，再更新 stack 啟動 compute。沒有授權或預算時不要執行此步。首次失敗可能保留 foundation，應檢查 stack events 與費用，不盲目重建另一套。
 
-第一次部署輸出 `OriginDomain -> AlbDns` 後，在你的 DNS 提供者建立該 CNAME。工具不控制 DNS、也不操作瀏覽器。DNS 未完成時容器／worker 可能尚未可用；完成 CNAME 後等候 DNS 生效，再查 status。必要時用相同 release 重跑。相同來源摘要可重用 ECR image；修改程式後必須用新 release，避免不可覆寫 tag 衝突。
+發佈後 `Website` 是對外 HTTPS 網址。`PrivateAlbDns` 與 `VpcOriginId` 用於內部診斷。舊設定中的 `OriginDomain`、`CertificateArn`、`PublicSubnets` 可移除，CLI 亦會忽略它們。既有公開 ALB stack 更新時，CloudFormation 會替換 ALB，請安排展示以外的時間操作。
 
-`status` 會讀取 CloudFront 的 `/api/health`。`workerReady=false`、網路失敗或 stack 尚未就緒會回非零狀態；**stack CREATE_COMPLETE 不等於應用完成驗收**。首次模型下載與冷載入可能很久，請查 CloudWatch worker log。不要用假圖通過驗收。
+`status` 會讀取 CloudFront 的 `/api/health`。`workerReady=false`、網路失敗或 stack 尚未就緒會回非零狀態；**stack CREATE_COMPLETE 不等於應用完成驗收**。部署最後會自動等待 API 與 CPU worker 就緒，最多 40 分鐘。首次模型下載與冷載入可能很久，請查 CloudWatch worker log。不要用假圖通過驗收。
 
 ## 會員服務
 
@@ -81,12 +127,12 @@ python aws_deploy.py destroy --config lab.json
 python aws_deploy.py destroy --config lab.json --confirm
 ```
 
-第一次只預覽；第二次送出 stack 刪除，仍須等待完成並檢查事件。S3 buckets／ECR repositories 保留，RDS 留 snapshot，SSM secrets 也保留，不會把「刪 stack」當作零費用。確認資料備份及需要保留的成果後，再按 Outputs 與 stack resources 清查這些殘留；沒有本專案標識的資源不得刪除。
+第一次只預覽；第二次送出 stack 刪除，仍須等待完成並檢查事件。S3 buckets／ECR repositories 保留，RDS 留 snapshot，SSM secrets 也保留，不會把「刪 stack」當作零費用。手動建立的 NAT、IPv4 與 VPC 也在 stack 清理範圍之外。確認資料備份及需要保留的成果後，再按 Outputs 與 stack resources 清查這些殘留；沒有本專案標識的資源不得刪除。
 
 ## 6. 本機與 CI 驗證
 
-`python -m pytest -q`：目前 14 項通過，1 項真 MySQL 測試因無服務而略過。SQS／S3 測試用假服務驗證 outbox、租約、過期／舊結果與 copy 失敗，不代表真 AWS 整合完成。SQL adapter 的保留字與參數繫結另有測試，仍不能取代真正 MySQL 執行。雲端模式若漏填 DB_HOST 會拒絕啟動，不會退回 SQLite。
+私有 ALB 版的回歸測試涵蓋 listener 分流、VPC Origin、worker callback、私有子網預檢及既有帳號與生成流程。可執行 `python -m pytest -q` 重跑。SQS／S3 測試用假服務驗證 outbox、租約、過期／舊結果與 copy 失敗，不代表真 AWS 整合完成。SQL adapter 的保留字與參數繫結另有測試，仍不能取代真正 MySQL 執行。雲端模式若漏填 DB_HOST 會拒絕啟動，不會退回 SQLite。
 
 `python infra/build_template.py` 後執行 `cfn-lint infra/stack.json`：已通過。CI 加入 MySQL 8.4 service 來跑真 MySQL 測試；尚未推送，因此 CI 尚未執行。若本機要驗證 MySQL，可提供獨立測試密碼，以 `docker compose -f compose.mysql.yaml up -d` 啟動，再設定 TEST_MYSQL_HOST／TEST_MYSQL_USER／TEST_MYSQL_PASSWORD 後執行 pytest。勿指向正式資料庫。
 
-目前沒有改動任何真 AWS 資源；Docker Engine 未啟動，故 images、MySQL、模型真實生成仍未驗證。已完成的是程式與部署流程修正，以及本地可執行的靜態／協定檢查。
+目前私有 ALB 架構仍待 Learner Lab 驗收，請使用從零手冊的實際出圖流程。

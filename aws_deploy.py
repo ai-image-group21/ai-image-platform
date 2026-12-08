@@ -2,6 +2,7 @@
 import argparse
 import base64
 import hashlib
+from functools import cached_property
 import json
 import secrets
 import subprocess
@@ -18,7 +19,9 @@ def run(args,**kwargs): return subprocess.run(args,cwd=ROOT,check=True,**kwargs)
 
 class Deploy:
     def __init__(self,config):
-        self.c=config
+        # Configs saved for the previous, public ALB can still be used.
+        legacy = {'PublicSubnets', 'OriginDomain', 'CertificateArn'}
+        self.c = {**config, 'parameters': {k:v for k,v in config['parameters'].items() if k not in legacy}}
         self.session=boto3.Session(profile_name=config.get('profile'),region_name=config['region'])
         self.cf=self.session.client('cloudformation')
         self.name=config['stack']
@@ -32,11 +35,57 @@ class Deploy:
     def verify_account(self):
         if self.client('sts').get_caller_identity()['Account']!=self.c['account']:
             raise ValueError('AWS account differs from config; refusing operation')
+    @cached_property
+    def cloudfront_prefix_list(self):
+        rows=self.client('ec2').describe_managed_prefix_lists(Filters=[{
+            'Name':'prefix-list-name', 'Values':['com.amazonaws.global.cloudfront.origin-facing']
+        }])['PrefixLists']
+        for row in rows:
+            if row['OwnerId']=='AWS' and row['AddressFamily']=='IPv4':
+                return row['PrefixListId']
+        raise ValueError('CloudFront origin-facing IPv4 prefix list unavailable in this region')
+
+    def verify_network(self):
+        p = self.c['parameters']
+        ec2 = self.client('ec2')
+        vpc = p['VpcId']
+        gateways = ec2.describe_internet_gateways(Filters=[{'Name':'attachment.vpc-id','Values':[vpc]}])
+        if not gateways['InternetGateways']:
+            raise ValueError('CloudFront VPC origins require an internet gateway attached to the VPC')
+        if not ec2.describe_vpc_attribute(VpcId=vpc, Attribute='enableDnsSupport')['EnableDnsSupport']['Value']:
+            raise ValueError('Enable VPC DNS resolution for the worker and internal ALB')
+        tables = ec2.describe_route_tables(Filters=[{'Name':'vpc-id','Values':[vpc]}])['RouteTables']
+        by_subnet = {}
+        main_table = None
+        for table in tables:
+            for association in table['Associations']:
+                if association.get('Main'):
+                    main_table = table
+                elif 'SubnetId' in association:
+                    by_subnet[association['SubnetId']] = table
+        for key in ('AppSubnets', 'DatabaseSubnets'):
+            ids = p[key].split(',')
+            subnets = ec2.describe_subnets(SubnetIds=ids)['Subnets']
+            if len(ids)!=len({s['AvailabilityZone'] for s in subnets}) or len(ids)<2:
+                raise ValueError(key+' must use distinct availability zones (at least two)')
+            for subnet in subnets:
+                table = by_subnet.get(subnet['SubnetId'], main_table)
+                if subnet['VpcId']!=vpc or not table or subnet['MapPublicIpOnLaunch'] or any(
+                    route.get('GatewayId','').startswith('igw-') for route in table['Routes']
+                ):
+                    raise ValueError(key+' must use private subnets in the selected VPC')
+                if key=='AppSubnets':
+                    if subnet.get('AvailabilityZoneId') in {'use1-az3','usw1-az2','apne1-az3','cac1-az3'}:
+                        raise ValueError('CloudFront VPC origin unsupported in '+subnet['AvailabilityZoneId'])
+                    prefix = int(subnet['CidrBlock'].split('/')[1])
+                    if prefix>27 or subnet['AvailableIpAddressCount']<8:
+                        raise ValueError('Each ALB subnet needs /27 or larger and at least eight free IPv4 addresses')
+
     def preflight(self):
         account=self.client('sts').get_caller_identity()['Account']
         if account!=self.c['account']: raise ValueError('AWS account differs from config; refusing deployment')
         p=self.c['parameters']
-        required=set(build()['Parameters'])-{'Release','EnableCompute','OriginSecret'}
+        required=set(build()['Parameters'])-{'Release','EnableCompute','OriginSecret','CloudFrontPrefixListId'}
         missing=required-set(p)
         if missing: raise ValueError('Missing parameters: '+','.join(sorted(missing)))
         if int(p['BackendCount'])>int(p['BackendMax']): raise ValueError('BackendCount exceeds BackendMax')
@@ -45,25 +94,17 @@ class Deploy:
         if min(budget['remaining'],budget['hourly_estimate'],budget['hours'])<=0 or budget['hourly_estimate']*budget['hours']>budget['remaining']:
             raise ValueError('Missing/insufficient budget estimate; include ALB/RDS/EBS/network/ECR costs')
         ec2=self.client('ec2')
-        for key in ('PublicSubnets','AppSubnets','DatabaseSubnets'):
-            subnets=ec2.describe_subnets(SubnetIds=p[key].split(','))['Subnets']
-            if len({s['AvailabilityZone'] for s in subnets})<2 or any(s['VpcId']!=p['VpcId'] for s in subnets):
-                raise ValueError(key+' must contain two AZs in selected VPC')
+        self.verify_network()
+        print('CloudFront IPv4 prefix list:', self.cloudfront_prefix_list)
         types=ec2.describe_instance_types(InstanceTypes=list({p['BackendType'],p['WorkerType']}))['InstanceTypes']
         if any(t.get('GpuInfo') or 'x86_64' not in t['ProcessorInfo']['SupportedArchitectures'] for t in types): raise ValueError('Only x86 CPU instance types supported')
-        cert=self.client('acm').describe_certificate(CertificateArn=p['CertificateArn'])['Certificate']
-        if cert['Status']!='ISSUED': raise ValueError('ACM certificate not issued')
-        domain=p['OriginDomain'].lower()
-        names=[n.lower() for n in cert.get('SubjectAlternativeNames',[])]
-        if not any(n==domain or (n.startswith('*.') and domain.endswith(n[1:]) and domain.count('.')==n.count('.')) for n in names):
-            raise ValueError('OriginDomain is not covered by ACM certificate')
         image=ec2.describe_images(ImageIds=[p['ImageId']])['Images']
         if not image or image[0]['Architecture']!='x86_64': raise ValueError('AMI must be x86_64')
         options=self.client('rds').describe_orderable_db_instance_options(Engine='mysql',EngineVersion=p['MySQLEngineVersion'],DBInstanceClass=p['DatabaseClass'])['OrderableDBInstanceOptions']
         if not options: raise ValueError('MySQL engine version / class unavailable in this region')
         self.client('iam').get_instance_profile(InstanceProfileName=p['InstanceProfile'])
         self.cf.validate_template(TemplateBody=json.dumps(build()))
-        print('Read checks passed. Create/PassRole, DNS, egress, RDS availability and actual inference are NOT proven by these checks.')
+        print('Read checks passed. CreateVpcOrigin/service-linked role, PassRole, egress, RDS availability and actual inference are NOT proven by these checks.')
     def secrets(self,create=False):
         prefix=self.c['parameters']['SecretPrefix'];ssm=self.client('ssm')
         for name in ('db-password','worker-token','origin-secret'):
@@ -74,7 +115,7 @@ class Deploy:
                 ssm.put_parameter(Name=prefix+'/'+name,Value=value,Type='SecureString',Overwrite=False)
         return ssm.get_parameter(Name=prefix+'/origin-secret',WithDecryption=True)['Parameter']['Value']
     def apply(self,release,compute,origin):
-        params={**self.c['parameters'],'OriginSecret':origin,'Release':release,'EnableCompute':str(compute).lower()}
+        params={**self.c['parameters'],'CloudFrontPrefixListId':self.cloudfront_prefix_list,'OriginSecret':origin,'Release':release,'EnableCompute':str(compute).lower()}
         args=dict(StackName=self.name,TemplateBody=json.dumps(build()),Parameters=[{'ParameterKey':k,'ParameterValue':str(v)} for k,v in params.items()],Tags=[{'Key':'Project','Value':'ai-image-platform'}])
         exists=self.stack()
         if exists:
@@ -123,25 +164,48 @@ class Deploy:
         for file in (ROOT/'web').iterdir():
             mime={'.html':'text/html','.css':'text/css','.js':'application/javascript','.webp':'image/webp'}[file.suffix]
             s3.upload_file(str(file),out['FrontendBucket'],'releases/'+release+'/'+file.name,ExtraArgs={'ContentType':mime,'CacheControl':'max-age=300'})
-        print('DNS CNAME required:',self.c['parameters']['OriginDomain'],'->',out['AlbDns'])
         self.apply(release,True,origin)
         self.client('cloudfront').create_invalidation(DistributionId=self.outputs()['DistributionId'],InvalidationBatch={'Paths':{'Quantity':1,'Items':['/*']},'CallerReference':str(time.time_ns())})
         manifest={'release':release,'previous':previous,'outputs':self.outputs()}
         directory=ROOT/'.deployment';directory.mkdir(exist_ok=True)
         (directory/(self.name+'.json')).write_text(json.dumps(manifest,indent=2),encoding='utf-8')
-        if not self.status(): raise SystemExit(2)
-    def status(self):
-        stack=self.stack()
-        if not stack: print('Stack does not exist');return
-        print('Stack:',stack['StackStatus']);print(json.dumps(self.outputs(),indent=2))
-        print('Stack completion is NOT application readiness. Verify DNS, target health, /api/health.workerReady and a real generation.')
+        if not self.wait_for_application(): raise SystemExit(2)
+
+    @staticmethod
+    def application_ready(website):
         try:
-            with urllib.request.urlopen(self.outputs()['Website']+'/api/health',timeout=15) as response: health=json.load(response)
+            with urllib.request.urlopen(website+'/api/health',timeout=15) as response:
+                health=json.load(response)
             print('Application health:',health)
-            return health.get('workerReady',False)
-        except Exception as exc:
+            return health.get('api')=='ok' and health.get('workerReady') is True
+        except (OSError,ValueError) as exc:
             print('Application not ready:',type(exc).__name__)
             return False
+
+    def wait_for_application(self):
+        website=self.outputs()['Website']
+        print('Website:',website)
+        print('Waiting up to 40 minutes for backend startup and the first CPU model download.')
+        deadline=time.monotonic()+2400
+        while time.monotonic()<deadline:
+            if self.application_ready(website):
+                return True
+            time.sleep(30)
+        print('Check VPC origin, target health and worker logs, then run status again.')
+        return False
+
+    def status(self):
+        stack=self.stack()
+        if not stack:
+            print('Stack does not exist')
+            return False
+        print('Stack:',stack['StackStatus'])
+        outputs={item['OutputKey']:item['OutputValue'] for item in stack.get('Outputs',[])}
+        print(json.dumps(outputs,indent=2))
+        if stack['StackStatus'] not in {'CREATE_COMPLETE','UPDATE_COMPLETE'} or 'Website' not in outputs:
+            return False
+        return self.application_ready(outputs['Website'])
+
     def scale(self,resume):
         resources=self.cf.describe_stack_resources(StackName=self.name)['StackResources']
         groups={r['LogicalResourceId']:r['PhysicalResourceId'] for r in resources if r['ResourceType']=='AWS::AutoScaling::AutoScalingGroup'}

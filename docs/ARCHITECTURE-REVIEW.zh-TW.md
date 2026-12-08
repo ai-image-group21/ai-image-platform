@@ -5,7 +5,7 @@
 | 原提案 | 修正結果 | 狀態 |
 |---|---|---|
 | CloudFront＋私人 S3 | OAC、版本化靜態檔、API／分享不快取 | 模板 lint 通過，未部署 |
-| ALB HTTPS 443 | 保留 ALB、ACM／DNS 預檢、origin 驗證 | 真 TLS 尚未驗證 |
+| 原提案 ALB HTTPS 443 | CloudFront 提供 HTTPS，VPC Origin 到 internal ALB 使用 HTTP。源站傳輸未加密 | 尚待 Lab 驗收 |
 | EC2 backend ASG、兩 AZ | 預設兩台，backend／worker 各自 ASG | HA 與負載實驗未做 |
 | GPU worker | 只改為 CPU SD-Turbo 圖片推論 | Lab 性能未驗證 |
 | SQS＋DLQ | outbox、租約／續租、三次中斷重試、DLQ 對帳 | 假 AWS 測試通過 |

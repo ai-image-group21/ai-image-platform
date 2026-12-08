@@ -16,7 +16,7 @@
 flowchart LR
  Browser --> CF[CloudFront HTTPS]
  CF --> Web[私人 S3 前端]
- CF --> ALB[HTTPS ALB]
+ CF -->|VPC Origin HTTP| ALB[私有 ALB]
  ALB --> API[跨 AZ EC2 Backend ASG]
  API --> RDS[私人 RDS MySQL]
  API --> Q[SQS 與 DLQ]
@@ -31,7 +31,7 @@ flowchart LR
 - 建立 Job 與 outbox 同一 DB 交易。後端 dispatcher 補送佇列；重複訊息由原子租約阻止重算。租約 120 秒，worker 每 10 秒延長租約及 visibility；過期最多重試三次，舊 token 不可覆蓋新結果。
 - 工作者寫 staging，後端確認租約、檢查物件、複製到 published，最後提交成功。失敗不提前標成功。DLQ 由後端對帳，不能讓 UI 永久執行中。
 - MySQL 目前以 advisory lock 序列化低量交易以保持多後端配額一致；這是低量初版，負載實驗必須量測鎖競爭，未宣稱高吞吐。
-- CloudFront 使用 OAC 與私人 S3；API／分享停用快取並轉送 cookie。ALB 443 使用既有 ACM 憑證與可控制 DNS。一般 API 驗證 CloudFront origin secret；internal 路徑驗證 worker token。不得偷偷降級公開 HTTP。
+- CloudFront 使用 OAC 和私人 S3。API／分享經 VPC Origin 進入私有 ALB 80，保留 origin secret、停用快取並轉送 cookie。worker 經 ALB 8080 呼叫 internal 路徑，需驗證 worker token。
 - RDS 私有子網且只接受 Backend-SG 的 3306；後端驗證 RDS TLS CA。Worker 無入站應用流量，亦無資料庫網路通路。
 - 私有 app subnets 必須已有 ECR／S3／SQS／SSM／套件／模型所需出口；模板不自動增加 NAT 或 interface endpoints 費用。
 - ECR 保存不可覆寫的 release；S3 前端放版本路徑。部署先建 foundation，再發布 images／前端，最後開 compute。重跑同 release 檢查 source digest；回滾切換舊版產物與 CloudFront origin path 並清除 cache，不刪資料。
@@ -41,7 +41,7 @@ flowchart LR
 ## Risks / Trade-offs
 
 - RDS Multi-AZ 預設關閉、可設定開啟；省額度模式不宣稱已達成資料庫 HA。
-- HTTPS 需要既有／課程或合法免費子網域與憑證。未提供時視為前置缺口，不購買新網域、不假設 ALB 預設網址能取得自有 ACM 憑證。
+- 使用 CloudFront 預設 HTTPS 憑證，部署前確認私有子網、VPC Origin 與服務連結角色權限。
 - Lab 權限、機型、網路與費用均須實際驗證。現有角色可能過廣，不宣稱共用 LabRole 已達 IAM 最小權限。
 - CPU SD-Turbo 固定 revision／512×512／1 step；必須跑實際 benchmark，不能承諾生成時間。
 - Stop 把 ASG 降到零並要求 RDS 停止；ALB／儲存仍有費用，RDS 停止有自動恢復限制。Destroy 保留 S3／ECR／DB 快照／SSM 秘密，須核對殘留成本。

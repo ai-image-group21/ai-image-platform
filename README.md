@@ -2,7 +2,7 @@
 
 **架構修正：正式 AWS 部署已恢復原提案的 RDS MySQL＋ALB／EC2 ASG＋SQS／DLQ＋staging／published S3。DynamoDB 替代方案撤回。**
 
-先看 [原提案核對](docs/ARCHITECTURE-REVIEW.zh-TW.md) 與 [正式 AWS 部署指南](docs/AWS-DEPLOY.zh-TW.md)。正式部署指令為 `python aws_deploy.py preflight --config lab.json` 與 `python aws_deploy.py deploy --config lab.json --release <唯一版本>`。尚未實際部署／驗證 AWS，禁止將模板通過視為網站已上線。
+第一次部署請看 [私有 ALB 從零部署手冊](docs/AWS-FROM-ZERO.zh-TW.md)。對外分享 CloudFront 的 HTTPS 網址，API 與 worker 經私有 ALB；發布、啟停、回滾指令見 [正式 AWS 部署指南](docs/AWS-DEPLOY.zh-TW.md)。
 
 首頁的雙語標題可編輯 `web/app.js` 開頭的 `homeHeadlines`。Folio 首頁、Studio 與 Community 預設使用英文，可在頁首切換繁體中文。選擇 Sign in → Create account 以信箱驗證碼註冊；部署者設定 Google 後也可直接登入或在 Profile 連結。生成結果進入私人圖庫，作者可逐張加入社群、下架及分享。帳號服務設定見 [AWS 部署指南](docs/AWS-DEPLOY.zh-TW.md#會員服務)。
 

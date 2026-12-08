@@ -7,7 +7,7 @@
 ## ADDED Requirements
 
 ### Requirement: DEP-07 原提案服務分工
-正式 AWS 部署 MUST 使用 CloudFront／S3 靜態前端、HTTPS ALB、跨 AZ EC2 backend Auto Scaling、RDS MySQL、SQS／DLQ、CPU worker 及分開的私人 staging／published S3。只有 backend 能連 RDS；worker 經驗證介面取得租約並回報結果。SQLite 僅供本機開發，DynamoDB 不屬此專案正式架構。
+正式 AWS 部署 MUST 使用 CloudFront／S3 靜態前端、CloudFront VPC Origin 與私有 ALB、跨 AZ EC2 backend Auto Scaling、RDS MySQL、SQS／DLQ、CPU worker 及分開的私人 staging／published S3。只有 backend 能連 RDS；worker 經驗證介面取得租約並回報結果。SQLite 僅供本機開發，DynamoDB 不屬此專案正式架構。
 
 #### Scenario: 檢查正式部署
 - **WHEN** 審閱雲端模板與部署結果

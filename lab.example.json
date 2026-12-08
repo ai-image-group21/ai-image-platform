@@ -7,7 +7,6 @@
   "budget": {"remaining": 0, "hourly_estimate": 0, "hours": 0},
   "parameters": {
     "VpcId": "vpc-REPLACE",
-    "PublicSubnets": "subnet-PUBLIC_A,subnet-PUBLIC_B",
     "AppSubnets": "subnet-PRIVATE_APP_A,subnet-PRIVATE_APP_B",
     "DatabaseSubnets": "subnet-PRIVATE_DB_A,subnet-PRIVATE_DB_B",
     "ImageId": "ami-UBUNTU_AMD64",
@@ -16,8 +15,6 @@
     "DatabaseClass": "REPLACE_LAB_DB_CLASS",
     "MySQLEngineVersion": "8.4",
     "InstanceProfile": "REPLACE_EXISTING_PROFILE",
-    "OriginDomain": "api.YOUR_EXISTING_DOMAIN",
-    "CertificateArn": "REPLACE_ISSUED_ACM_ARN",
     "SecretPrefix": "/group21/images",
     "DbUser": "studioadmin",
     "BackendCount": "2",

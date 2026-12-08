@@ -18,6 +18,8 @@ def main():
     (DATA/'images').mkdir(parents=True,exist_ok=True)
     parent,child=mp.get_context('spawn').Pipe()
     process=mp.get_context('spawn').Process(target=inference,args=(child,))
+    # Docker retries if the API is still starting; load weights only once it answers.
+    callback('heartbeat',{'ready':False})
     process.start()
     sqs=client('sqs');queue=os.environ['QUEUE_URL']
     try:
