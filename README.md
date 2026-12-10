@@ -8,7 +8,12 @@
 
 以下 Compose 與 SQLite 步驟只供本機開發，保留原資料與既有工作流程。
 
-目前已有 **CPU 單機開發版程式碼**，更新日期 2026-12-07。本機分支 `feat/cpu-image-mvp`；尚未進行 AWS 部署或模型實測，尚未同步 GitHub。
+組員請從 `feat/cpu-image-mvp` 取得開發版，再各自切分支修改。
+
+```bash
+git clone --branch feat/cpu-image-mvp https://github.com/ai-image-group21/ai-image-platform.git
+cd ai-image-platform
+```
 
 先讀 [部署與模型指南](docs/DEPLOY.zh-TW.md) 及 [本版範圍與驗證](docs/IMPLEMENTATION.md)。程式包含 FastAPI、持久化 SQLite 任務、SD-Turbo CPU worker、雙語圖片工作區、Docker Compose 與可選 EC2 模板。
 
@@ -48,6 +53,4 @@ openspec.cmd status --change cpu-image-platform
 openspec.cmd validate cpu-image-platform --strict
 ```
 
-使用標準 `spec-driven` schema，未註冊新的 `/spec` 指令或改寫全域技能。目前 `deploy_cli` 管理單機 Compose；原設計的雲端自動部署、回滾與完整驗收仍待實作，不應將兩者混為一談。
-
-目標儲存庫：https://github.com/ai-image-group21/ai-image-platform 。本機資料夾不是已驗證的遠端 clone；同步前須先檢查遠端內容與權限。預定協作者為專案持有人、lktruc 與 Zdetrembleur，本次沒有變更 GitHub 成員或權限。
+OpenSpec 使用標準 `spec-driven` schema。`deploy_cli.py` 管理本機 Compose，`aws_deploy.py` 管理正式 AWS 部署與回滾。Learner Lab 上的實際部署和 CPU 出圖仍待驗收。
