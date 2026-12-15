@@ -1,6 +1,6 @@
 const homeHeadlines = {
   en: ['Imagine it.', 'Give it form.'],
-  zh: ['讓想像', '有形。'],
+  zh: ['讓想像', '有形狀。'],
 };
 function formats() {
   return [
