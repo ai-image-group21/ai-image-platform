@@ -17,11 +17,10 @@
 ```powershell
 python deploy_cli.py preflight
 python deploy_cli.py deploy
-docker compose exec api python -m app.admin alice
 python deploy_cli.py status
 ```
 
-新增帳戶會互動詢問至少 12 字元密碼。第二位組員同樣新增不同帳戶。`status` 回傳 `workerReady: true` 才能生成；首次下載需時間，使用 `python deploy_cli.py logs` 排查。開啟 http://localhost:8000 。本版只綁定 localhost，不可直接把 8000 改成公開端口。
+開啟 http://localhost:8000，點 **Sign in → Create account** 自行註冊。`status` 回傳 `workerReady: true` 後即可生成。首次下載需時間，可用 `python deploy_cli.py logs` 排查。
 
 Docker image build 會下載 CPU PyTorch 與模型依賴，需網路與足夠磁碟；開發機先規劃至少約 15 GB 可用空間並觀察實際用量。建議以 8 GB RAM 起測，這是起測建議，不是已驗證能通過的最低規格。CPU 與磁碟資源仍須依 Lab 限制調整。
 
@@ -79,7 +78,7 @@ aws ssm start-session --target <instance-id> --document-name AWS-StartPortForwar
 
 - 停止：`python deploy_cli.py stop`，再停止 **EC2 instance**。只停容器仍會收 EC2 運算費。
 - 恢復：先開始新 Lab、更新本機暫時憑證、啟動原 EC2，重新建立 SSM tunnel；必要時執行 `python deploy_cli.py resume`，檢查 status。Docker volumes 保留 DB／圖片與模型快取。
-- 任務：每人一個未完成、全站五個未完成，每人 UTC 每日十個新任務。圖片保留七天；任務記錄留存作為去重與配額依據。
+- 任務：每人一個未完成、本機五個、AWS 全站一百個未完成，每人 UTC 每日十個新任務。圖片保留七天；任務記錄留存作為去重與配額依據。
 - 分享：24 小時到期，撤銷立即停止新請求；已下載檔案無法收回。SSM 下分享連結只有能連到同一服務的人可用。
 - 備份：先停止容器，備份 `studio-data` volume；切勿直接複製正在寫入的 SQLite。這版尚未提供自動回滾／備份工具。
 - 清理：`python deploy_cli.py destroy` 先預覽，`--confirm` 刪除容器與網路但保留 volumes；加 `--delete-data` 才刪資料和模型，無法復原。另刪 CloudFormation stack／EC2 後檢查保留 EBS、S3 及 IPv4 費用。模板明確保留 EBS，不會假稱清除 stack 就零費用。
@@ -117,13 +116,10 @@ sudo docker compose up -d worker
 
 ## 本機會員與社群預覽
 
-以 PowerShell 在專案目錄啟動開發版。已有虛擬環境時可直接使用下列指令。
+帳號用 3–32 個英文字母、數字或底線，使用者名稱是公開暱稱。密碼需至少 12 個字元，確認密碼需一致。註冊後直接登入，可在 **Profile** 修改暱稱。登入只需帳號和密碼。
 
-```powershell
-$env:PREVIEW_MAIL='1'
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8011
-```
+要測 Google 登入，先把 `http://localhost:8000` 加入 Google 網頁用戶端的 Authorized JavaScript origins。在專案根目錄的 `.env` 設定 `GOOGLE_CLIENT_ID=你的用戶端ID`，執行 `docker compose up -d --no-deps api` 後重新整理網頁。既有帳號請登入後從 **Profile** 連結 Google。
 
-開啟 http://localhost:8011，選 **Sign in → Create account**，填信箱並按 **Send verification code**。用文字編輯器開啟 `data/preview-mail/` 最新的 .eml，或雙擊用郵件程式讀取，輸入六位碼、帳號及至少十二字元的密碼。此模式只供本機單人預覽，請保持綁定 loopback。要寄送真信或開啟 Google，依 AWS 指南的「會員服務」提供環境變數後重啟 API。
+生成結果預設私人。My images → Publish 可加說明並公開，點選 Community 中的作者名稱可查看公開作品。Unpublish 會移除貼文、讚與留言，已分享的連結仍可使用。
 
-生成結果預設私人。My images → Publish 可加說明並公開；Community 中的作者名稱可開啟該作者的公開創作歷程。Unpublish 會移除貼文、讚與留言；24 小時分享連結需另按 Revoke links。作品沿用建立日起七天的保留期限。AWS 已核發的圖片下載網址最長五分鐘後失效。
+選擇 Share link → Copy link 可複製免登入的圖片連結。連結最長有效 24 小時，原圖刪除或七天保存期限結束時可能提早失效。介面已移除撤銷按鈕，後端仍保留作者專用的撤銷 API。AWS 已核發的圖片下載網址最長五分鐘後失效。請勿把 localhost 連結傳給別台裝置。

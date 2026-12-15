@@ -3,6 +3,8 @@
   "region": "us-east-1",
   "account": "REPLACE_ACCOUNT_ID",
   "stack": "group21-images",
+  "private_only": false,
+  "http_api": true,
   "lab_eligibility_confirmed": false,
   "budget": {"remaining": 0, "hourly_estimate": 0, "hours": 0},
   "parameters": {
@@ -18,7 +20,8 @@
     "SecretPrefix": "/group21/images",
     "DbUser": "studioadmin",
     "BackendCount": "2",
-    "BackendMax": "2",
+    "BackendMax": "3",
+    "WorkerMax": "4",
     "MultiAZ": "false"
   }
 }

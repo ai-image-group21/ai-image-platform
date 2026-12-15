@@ -1,6 +1,8 @@
 # 原提案架構：AWS 部署與維運
 
-本指南取代以 SQLite／單機 EC2 當正式架構的做法。正式路徑保留 CloudFront／S3、私有 ALB、EC2 backend ASG、RDS MySQL、SQS／DLQ、CPU worker、staging／published S3、ECR 及 CloudWatch。模型仍為 SD-Turbo，CPU float32，預設 512×512、1 step，可選 384×512 或 512×384 與兩步採樣；實際速度尚未通過 Lab 實測。
+> 本組 Learner Lab 改用 [API Gateway 版部署與啟停手冊](LAB-HTTP-API.zh-TW.md)。下文適用於有 CloudFront 權限，且 `http_api`、`private_only` 均為 `false` 的環境。
+
+本指南取代以 SQLite／單機 EC2 當正式架構的做法。正式路徑保留 CloudFront／S3、私有 ALB、EC2 backend ASG、RDS MySQL、SQS／DLQ、CPU worker、staging／published S3、ECR 及 CloudWatch。模型仍為 SD-Turbo，CPU float32，預設 512×512、1 步，可選 384×512 或 512×384，以及 1 至 4 步採樣。
 
 第一次在空白 Learner Lab 建立環境時，先看 [Folio 從零部署手冊](AWS-FROM-ZERO.zh-TW.md)。已經有 VPC 和 Lab profile 時，可以從下面的速查開始。
 
@@ -15,7 +17,7 @@
 | 帳號與資料庫 | API 首次啟動會在私有 RDS MySQL 建表，存放帳號、任務、貼文與互動 | 以兩個帳號登入，發布一張作品，以另一帳號留言 |
 | 任務與 CPU 模型 | SQS 排隊，另一個 EC2 群組執行 worker 映像，首次啟動下載 SD-Turbo；失敗訊息可進 DLQ | 等 `workerReady` 為 `true`，再從 Studio 提交英文提示，等到結果可下載 |
 | 生成圖片 | Worker 寫入 staging S3，後端將成功結果複製到 published S3 | 驗證私人圖庫可下載，主動發布後才會出現在社群。published 儲存桶也用來存私人圖庫的完成品 |
-| 會員登入與寄信 | 在 SSM Parameter Store 設定 Google 用戶端或 SMTP，API 讀取設定 | 用正式網站完成一次 Google 登入或收到一封真的驗證信，詳見下方「會員服務」 |
+| 會員登入 | 帳密註冊預設啟用。Google 登入可在 SSM Parameter Store 設定 | 建立帳號、登出再登入，設定 Google 後再驗收連結登入 |
 
 ### A. 在 AWS Academy 準備環境
 
@@ -80,27 +82,27 @@ python aws_deploy.py status --config lab.json
 
 ## 會員服務
 
-在第一次部署前，可於部署設定的 region 建立名為 `<SecretPrefix>/member-auth` 的 SSM Standard SecureString。值是一個 JSON 物件，欄位均為字串。只有 API 容器讀取這組設定。既有 backend 若更新設定，逐台執行 `sudo python3 /opt/studio/bootstrap.py` 套用到容器。更新程式本身請發布新 release。請勿把密碼寫入 Git、user-data 或命令列。
+在網站選 **Sign in → Create account**，填帳號、使用者名稱、密碼及確認密碼，註冊成功後自動登入。帳號是登入識別，使用者名稱是社群顯示的暱稱，可至 **Profile** 修改。
 
-| 功能 | 設定 | 驗收 |
-| --- | --- | --- |
-| Google 登入／連結 | `GOOGLE_CLIENT_ID` 填 Web application OAuth client ID。在該用戶端的 Authorized JavaScript origins 登錄網站的完整 HTTPS origin。本機測試另加實際開啟的 origin，例如 `http://localhost:8011`。 | 從 Sign in 使用 Google，再開 Profile 確認已連結。相同信箱的既有會員需先登入再連結。 |
-| 信箱註冊 | 填 `MAIL_FROM`、`SMTP_HOST`、`SMTP_PORT`（預設 587），以及供應商要求的 `SMTP_USER`、`SMTP_PASSWORD`。使用支援 STARTTLS 的既有教學或校方郵件服務，backend 子網需可連至 SMTP。 | 從 Sign in → Create account 寄信，以六位碼完成註冊。有效十分鐘，每個信箱一分鐘可寄一次。 |
-| 示範帳戶 | 可用下節的管理指令預建。 | 不必開通郵件供應商即可登入。 |
+若要啟用 Google 登入，請建立 Web application 類型的 OAuth Client。將 CloudFront 的 HTTPS 來源登記至 **Authorized JavaScript origins**，例如 `https://dxxxxx.cloudfront.net`。後端需能透過 HTTPS 取得 Google 驗證用的公開金鑰。[Google 登入設定](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
 
-若選擇 Amazon SES，須先驗證寄件身分；sandbox 模式亦限制收件身分。實際權限、額度與寄信費用依課程帳戶及供應商決定。[SES 寄信條件](https://docs.aws.amazon.com/ses/latest/APIReference/API_SendEmail.html) · [Google 身分驗證](https://developers.google.com/identity/gsi/web/guides/verify-google-id-token)
+在部署區域的 SSM Parameter Store 建立 `<SecretPrefix>/member-auth`，選 Standard SecureString，內容使用 `{"GOOGLE_CLIENT_ID":"你的用戶端 ID"}`。API 啟動時讀取此值。既有後端逐台執行 `sudo python3 /opt/studio/bootstrap.py` 以更新容器。Google 首次登入會建立會員。要沿用原帳號與圖庫，先用帳密登入，再從 **Profile** 連結 Google。
 
 ## 3. 建立帳戶與驗收
 
-用 SSM 連到一台 backend EC2，在遠端執行：
+三人可直接在網站各自註冊。若要預先建立示範帳號，透過 SSM 連到一台 backend EC2，在遠端執行下列指令。
 
 ```text
 sudo docker exec -it studio python -m app.admin alice
 ```
 
-為每位組員建立自己的示範帳戶，密碼互動輸入、不放命令列。帳戶存在 RDS，因此其他 backend 同樣可登入。Worker 主機沒有 DB 密碼，不能在 worker 建帳戶。
+依提示輸入密碼。示範帳戶存在 RDS，所有後端都可讀取。
 
-開啟 Outputs 的 `Website`，登入後提交一張圖；確認真實 CPU 推論、SQS 狀態、staging／published 物件、私人圖庫、短效下載與分享撤銷。再使用另一帳戶驗證越權被拒絕。
+開啟 Outputs 的 `Website`，登入後提交一張圖，確認真實 CPU 推論、SQS 狀態、staging／published 物件、私人圖庫與短效下載。再使用另一帳戶驗證越權被拒絕。
+
+從 CloudFront 網站的 **My images → Share link → Copy link** 複製連結，請組員在未登入的裝置開啟。網址應為網站網域加上 `/share/…`。請勿轉傳開圖後網址列中的 S3 短效網址，也不要把完整連結寫進驗收紀錄。後端保留作者專用撤銷 API，網站已移除撤銷按鈕。
+
+連結最長有效 24 小時。每次開啟都需要 CloudFront、私有 ALB、後端、RDS 和 S3 正常運作。Lab 停機不會暫停倒數。若網站首頁正常但分享失敗，先查同一網域的 `/api/health`，再確認 ALB 健康目標、圖片保存期限及後端讀取 S3 的權限。單純查看既有分享不需要生成 worker 上線。
 
 依原提案做剩餘驗收：停止一台 backend 的存活測試、併發流量與 ASG 測試、重複投遞與 worker 中斷、十張 CPU 性能報告、每張成本。模板預設 backend Desired=2／Min=2／Max=2，保留跨 AZ 最小容量且限制費用；要觀察向上擴容時，明確把 BackendMax 調高（最多 4）並重估成本。省額度設 BackendCount=1 時，不得宣稱符合跨 AZ 存活驗收。目前尚未完成這些實驗。
 

@@ -8,10 +8,10 @@ MODEL = 'stabilityai/sd-turbo'
 REVISION = 'b261bac6fd2cf515557d5d0707481eafa0485ec2'
 
 @contextmanager
-def db():
+def db(*, read_only=False):
     if os.getenv('DB_HOST'):
         from .mysql_store import database
-        with database() as c:
+        with database(read_only=read_only) as c:
             yield c
         return
     DATA.mkdir(parents=True, exist_ok=True)
@@ -19,7 +19,9 @@ def db():
     c.row_factory = sqlite3.Row
     try:
         c.execute('PRAGMA foreign_keys=ON')
-        c.execute('BEGIN IMMEDIATE')
+        if read_only:
+            c.execute('PRAGMA query_only=ON')
+        c.execute('BEGIN' if read_only else 'BEGIN IMMEDIATE')
         yield c
         c.commit()
     except Exception:

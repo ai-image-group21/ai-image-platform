@@ -24,7 +24,11 @@ class Heartbeat(BaseModel):
 
 @router.post('/heartbeat',dependencies=[Depends(authorize)])
 def heartbeat(body: Heartbeat):
-    with db() as c: c.execute('INSERT OR REPLACE INTO worker VALUES(1,?,?)',(time.time(),int(body.ready)))
+    # All deployed workers share the v1 heartbeat protocol. The newest ready
+    # heartbeat expires after 30s. A cold or stopping peer cannot clear it.
+    if body.ready:
+        with db() as c:
+            c.execute('INSERT OR REPLACE INTO worker VALUES(1,?,1)', (time.time(),))
     return {'ok':True}
 
 class Claim(BaseModel):
@@ -79,10 +83,13 @@ def complete(body: Complete):
         c.execute('UPDATE jobs SET status=?,error=?,updated=? WHERE id=?',('succeeded' if body.succeeded else 'failed',None if body.succeeded else body.error,time.time(),body.job))
     return {'ok':True}
 
-def image_url(job):
-    with db() as c: row=c.execute('SELECT object_key FROM leases WHERE job=?',(job,)).fetchone()
+def image_key(job):
+    with db(read_only=True) as c: row=c.execute('SELECT object_key FROM leases WHERE job=?',(job,)).fetchone()
     if not row: raise HTTPException(404,'圖片不存在')
-    return client('s3').generate_presigned_url('get_object',Params={'Bucket':os.environ['PUBLISHED_BUCKET'],'Key':row['object_key']},ExpiresIn=300)
+    return row['object_key']
+
+def image_url(job):
+    return client('s3').generate_presigned_url('get_object',Params={'Bucket':os.environ['PUBLISHED_BUCKET'],'Key':image_key(job)},ExpiresIn=300)
 
 def tick():
     now=time.time()
@@ -90,11 +97,30 @@ def tick():
         expired=c.execute("SELECT j.id,j.attempt FROM jobs j JOIN leases l ON l.job=j.id WHERE j.status='running' AND l.expires<?",(now,)).fetchall()
         for row in expired:
             c.execute('UPDATE jobs SET status=?,error=?,updated=? WHERE id=?',('failed' if row['attempt']>=3 else 'queued','工作者中斷，重新排程',now,row['id']))
-        rows=c.execute("SELECT o.job FROM outbox o JOIN jobs j ON j.id=o.job WHERE j.status='queued' AND o.sent<?",(now-60,)).fetchall()
+            if row['attempt'] < 3:
+                c.execute('UPDATE outbox SET sent=0 WHERE job=?', (row['id'],))
     sqs=client('sqs')
-    for row in rows:
-        sqs.send_message(QueueUrl=os.environ['QUEUE_URL'],MessageBody=json.dumps({'job':row['job']}))
-        with db() as c: c.execute('UPDATE outbox SET sent=? WHERE job=?',(now,row['job']))
+    # Claim before sending. A negative timestamp reserves a send across API
+    # replicas. Successful messages stay in SQS instead of duplicating every minute.
+    for _ in range(40):
+        stamp = time.time()
+        with db() as c:
+            row = c.execute(
+                """SELECT o.job FROM outbox o JOIN jobs j ON j.id=o.job
+                   WHERE j.status='queued' AND (o.sent=0 OR (o.sent<0 AND o.sent>?)
+                       OR (o.sent>0 AND o.sent<?)) ORDER BY j.created,j.id LIMIT 1""",
+                (-(stamp-120), stamp-13*86400),
+            ).fetchone()
+            if not row:
+                break
+            c.execute('UPDATE outbox SET sent=? WHERE job=?', (-stamp, row['job']))
+        sent = 0
+        try:
+            sqs.send_message(QueueUrl=os.environ['QUEUE_URL'], MessageBody=json.dumps({'job':row['job']}))
+            sent = stamp
+        finally:
+            with db() as c:
+                c.execute('UPDATE outbox SET sent=? WHERE job=? AND sent=?', (sent, row['job'], -stamp))
     if os.getenv('DLQ_URL'):
         for msg in sqs.receive_message(QueueUrl=os.environ['DLQ_URL'],MaxNumberOfMessages=10).get('Messages',[]):
             job=json.loads(msg['Body'])['job']
@@ -108,6 +134,8 @@ def tick():
     for row in deleted:
         for bucket in ('STAGING_BUCKET','PUBLISHED_BUCKET'):
             client('s3').delete_object(Bucket=os.environ[bucket],Key=row['object_key'])
+        with db() as c:
+            c.execute('DELETE FROM leases WHERE object_key=?', (row['object_key'],))
 
 def start_dispatcher():
     stop=threading.Event()

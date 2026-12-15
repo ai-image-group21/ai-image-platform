@@ -17,7 +17,7 @@ class Connection:
         return cursor
 
 @contextmanager
-def database():
+def database(*, read_only=False):
     options = dict(host=os.environ['DB_HOST'], port=int(os.getenv('DB_PORT','3306')),
                    user=os.environ['DB_USER'], password=os.environ['DB_PASSWORD'],
                    database=os.getenv('DB_NAME','studio'), charset='utf8mb4',
@@ -28,11 +28,16 @@ def database():
     connection = pymysql.connect(**options)
     locked = False
     try:
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT GET_LOCK('studio-v1-mutations',30) AS acquired")
-            locked = cursor.fetchone()['acquired'] == 1
-        if not locked: raise TimeoutError('Database mutation lock timed out')
-        connection.begin()
+        if read_only:
+            # Progress polling must not queue behind S3 publication and job claims.
+            with connection.cursor() as cursor:
+                cursor.execute('START TRANSACTION READ ONLY')
+        else:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT GET_LOCK('studio-v1-mutations',30) AS acquired")
+                locked = cursor.fetchone()['acquired'] == 1
+            if not locked: raise TimeoutError('Database mutation lock timed out')
+            connection.begin()
         yield Connection(connection)
         connection.commit()
     except Exception:

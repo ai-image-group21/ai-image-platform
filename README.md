@@ -2,9 +2,9 @@
 
 **架構修正：正式 AWS 部署已恢復原提案的 RDS MySQL＋ALB／EC2 ASG＋SQS／DLQ＋staging／published S3。DynamoDB 替代方案撤回。**
 
-第一次部署請看 [私有 ALB 從零部署手冊](docs/AWS-FROM-ZERO.zh-TW.md)。對外分享 CloudFront 的 HTTPS 網址，API 與 worker 經私有 ALB；發布、啟停、回滾指令見 [正式 AWS 部署指南](docs/AWS-DEPLOY.zh-TW.md)。
+本組 Learner Lab 採用 [API Gateway HTTPS 部署與啟停手冊](docs/LAB-HTTP-API.zh-TW.md)。無須自備 DNS 或憑證，前端與 API 經 VPC Link 連到私有 ALB。若課程帳號支援 CloudFront，另有 [原提案部署手冊](docs/AWS-FROM-ZERO.zh-TW.md)。
 
-首頁的雙語標題可編輯 `web/app.js` 開頭的 `homeHeadlines`。Folio 首頁、Studio 與 Community 預設使用英文，可在頁首切換繁體中文。選擇 Sign in → Create account 以信箱驗證碼註冊；部署者設定 Google 後也可直接登入或在 Profile 連結。生成結果進入私人圖庫，作者可逐張加入社群、下架及分享。帳號服務設定見 [AWS 部署指南](docs/AWS-DEPLOY.zh-TW.md#會員服務)。
+首頁的雙語標題可編輯 `web/app.js` 開頭的 `homeHeadlines`。Folio 首頁、Studio 與 Community 預設使用英文，可在頁首切換繁體中文。選擇 Sign in → Create account，填帳號、使用者名稱、密碼和確認密碼即可註冊。部署者設定 Google 後也可直接登入或在 Profile 連結。生成結果進入私人圖庫，作者可逐張加入社群、下架及分享。帳號服務設定見 [AWS 部署指南](docs/AWS-DEPLOY.zh-TW.md#會員服務)。
 
 以下 Compose 與 SQLite 步驟只供本機開發，保留原資料與既有工作流程。
 
@@ -22,7 +22,6 @@ Docker 引擎啟動後，在此目錄執行：
 ```text
 python deploy_cli.py preflight
 python deploy_cli.py deploy
-docker compose exec api python -m app.admin alice
 python deploy_cli.py status
 ```
 

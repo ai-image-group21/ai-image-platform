@@ -13,7 +13,6 @@ def inference(pipe):
         torch.set_num_threads(max(1,int(os.getenv('CPU_THREADS','2'))))
         model = AutoPipelineForText2Image.from_pretrained(MODEL, revision=REVISION, torch_dtype=torch.float32, use_safetensors=True).to('cpu')
         model.enable_attention_slicing()
-        model.enable_vae_slicing()
         pipe.send(('ready', None))
         while True:
             job = pipe.recv()

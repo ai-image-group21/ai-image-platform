@@ -1,4 +1,30 @@
 from infra.build_template import build
+from infra.lab_network import build_network
+
+
+def test_private_stage_can_later_add_cloudfront_without_replacing_storage():
+    private = build(private_only=True)
+    full = build()
+    resources = private['Resources']
+    assert not any(r['Type'].startswith('AWS::CloudFront::') for r in resources.values())
+    assert 'Website' not in private['Outputs']
+    assert 'FrontendPolicy' not in resources and 'CloudFrontIngress' not in resources
+    assert 'https://pending.invalid' in resources['ApiLaunch']['Properties']['LaunchTemplateData']['UserData']['Fn::Base64']['Fn::Join'][1]
+    for name in ('Database','Staging','Published','Frontend','ApiRepo','WorkerRepo','Jobs','Logs','Alb'):
+        assert resources[name] == full['Resources'][name]
+
+
+def test_network_keeps_db_isolated_when_nat_is_enabled():
+    network = build_network()
+    resources = network['Resources']
+    assert network['Parameters']['EnableNat']['Default']=='false'
+    assert {k for k,v in resources.items() if v.get('Condition')=='Outbound'} == {'Nat','Address','AppDefault'}
+    assert resources['AppDefault']['Properties']['NatGatewayId']=={'Ref':'Nat'}
+    for zone in ('A','B'):
+        assert resources['Database'+zone+'Route']['Properties']['RouteTableId']=={'Ref':'DatabaseRoutes'}
+        assert resources['App'+zone]['Properties']['MapPublicIpOnLaunch'] is False
+    assert all(r['Properties']['RouteTableId'] != {'Ref':'DatabaseRoutes'}
+               for r in resources.values() if r['Type']=='AWS::EC2::Route')
 
 def test_original_architecture_and_database_boundary():
     template=build();resources=template['Resources']
@@ -8,7 +34,7 @@ def test_original_architecture_and_database_boundary():
     assert resources['DbIngress']['Properties']['SourceSecurityGroupId']=={'Ref':'BackendSG'}
     assert resources['Database']['Properties']['PubliclyAccessible'] is False
     assert resources['ApiGroup']['Properties']['MinSize']=={'Ref':'BackendCount'}
-    assert resources['WorkerGroup']['Properties']['MaxSize']=='1'
+    assert resources['WorkerGroup']['Properties']['MaxSize']=={'Ref':'WorkerMax'}
     assert resources['Listener']['Properties']['Port']==80
     assert all(resources[name]['DeletionPolicy']=='Retain' for name in ('Staging','Published','Frontend'))
     assert resources['Database']['DeletionPolicy']=='Snapshot'
@@ -52,3 +78,18 @@ def test_private_origin_paths_and_network_boundary():
     worker_config = props('WorkerLaunch')['LaunchTemplateData']['UserData']['Fn::Base64']['Fn::Join'][1]
     assert {'Fn::Sub':'http://${Alb.DNSName}:8080'} in worker_config
     assert not {'PublicSubnets','CertificateArn','OriginDomain'}.intersection(template['Parameters'])
+
+
+def test_worker_scaling_tracks_queue_and_waits_for_running_jobs():
+    t = build(http_api=True)
+    r = t['Resources']
+    assert r['WorkerGroup']['Properties']['MinSize']=='1'
+    assert t['Parameters']['WorkerMax']['AllowedValues']==[1,2,3,4]
+    assert r['WorkerScaleOut']['Properties']['StepAdjustments'][1]['ScalingAdjustment']==3
+    assert r['WorkerBacklog']['Properties']['Threshold']==3
+    idle = r['WorkerIdle']['Properties']
+    assert idle['EvaluationPeriods']==12 and idle['TreatMissingData']=='notBreaching'
+    assert {m['MetricStat']['Metric']['MetricName'] for m in idle['Metrics'] if 'MetricStat' in m} == {
+        'ApproximateNumberOfMessagesVisible','ApproximateNumberOfMessagesNotVisible'}
+    assert r['WorkerScaleIn']['Properties']['ScalingAdjustment']==1
+    assert r['HttpStage']['Properties']['DefaultRouteSettings']['ThrottlingRateLimit']==80

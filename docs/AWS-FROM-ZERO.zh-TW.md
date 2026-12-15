@@ -1,6 +1,45 @@
 # Folio 從零部署到 AWS Academy Learner Lab
 
+> 本組目前使用 [API Gateway 版](LAB-HTTP-API.zh-TW.md)。本頁的 CloudFront、OAC、VPC Origin 步驟只適用於有相應權限的帳號。沿用本頁網路建置步驟時，保留範例設定的 `http_api: true`。原 CloudFront 方案則需將 `http_api` 和 `private_only` 都設為 `false`。
+
 以課程的 Learner Lab 和畫面上的美國北維吉尼亞 `us-east-1` 為起點。一組展示環境只要發布一次，組員用各自的網站帳號登入同一個網址。前端走 CloudFront／S3，後端走 CloudFront VPC Origin／私有 ALB／EC2，資料庫用 RDS MySQL，圖片透過 SQS 交給另一台 EC2 的 CPU worker 執行 SD-Turbo。
+
+## 第一次使用 CLI，先確認能連線
+
+使用專案內的 Python 工具即可，無須另外安裝 AWS CLI v2。這組指令適用於已完成本機測試、已有 `.venv` 和 `lab.json` 的電腦。全新下載的專案請先依第 5 節安裝 Python 套件，複製設定範例並填入自己的展示帳號 ID。
+
+1. 進入課程的 Learner Lab，按 **Start Lab**，等 AWS 指示燈變綠。記錄剩餘時間、額度和課程允許的區域。從 AWS 主控台核對 12 位帳號與本機 `lab.json` 相同。
+2. 回到 Lab 課程頁，開 **AWS Details → AWS CLI → Show**。依第 4 節步驟 1 在本機建立憑證檔，把課程提供的三行放進 `[learner-lab]` 區段。若複製的內容含 `[default]`，只改複製來的標題。不要動原有的其他設定。請勿將憑證貼進聊天、專案、終端機指令或截圖。
+3. 在專案資料夾的 PowerShell 執行唯讀盤點。每次 Lab 換發憑證後都可重跑。
+
+```powershell
+.\.venv\Scripts\python.exe -X utf8 aws_deploy.py check-lab --config lab.json
+```
+
+看到「帳號核對成功」後，檢查 VPC、AZ、EC2 instance profile、MySQL 版本、CloudFront 與 CloudFormation。輸出「尚未建立專案堆疊」是第一次部署的正常狀態。VPC Origins 數量 0 表示尚無來源。若顯示 `AccessDenied`，記錄服務名稱和錯誤代碼，依課程限制釐清。這是查詢權限，無法據此保證可建立資源。帳號不符時先核對選用的 Lab，憑證到期時一起更新三個欄位。
+
+4. 依第 1 至 3 節確認服務限制與費用，優先使用合規的既有網路。建立 NAT 前先估算整段保留期間的費用。第 4 節的 `aws` 查詢可改用這次盤點的結果與主控台選型。填完第 5 節的設定後才跑 `preflight`。發布、驗收、每天停機與恢復見第 6 節起。
+
+## Group 21 先部署私有服務的操作方式
+
+本機 `lab.json` 若設定 `private_only: true`，部署工具會略過 CloudFront、外部入口規則和前端儲存桶的讀取政策。私有 ALB 只允許 worker 經 8080 回報。前端檔案暫存於 S3 的 `releases/<release>/`。公開網址、Google 登入及對外分享等 CloudFront 接通後再驗收。
+
+展示環境使用 `group21-images` 與 `group21-images-network` 兩個堆疊。網路模板為 `infra/network.json`，兩區共用一個 NAT，應用程式與資料庫分開使用私有子網。只在本專案專用網路設定 `manage_lab_network: true`。開啟後，`stop` 會縮減兩個運算群組、請求停止 RDS，並從專用網路移除 NAT 和其公用 IP。`resume` 會先重建 NAT，再啟動資料庫及運算群組。請等 CloudFormation 網路更新完成。ALB、儲存和備份仍可能扣款。刪除應用程式堆疊時，專用網路仍獨立存在。
+
+從專案目錄的 PowerShell 依當下用途選一行執行。
+
+```powershell
+# 查詢兩個 API 目標與 worker EC2 狀態
+.\.venv\Scripts\python.exe -X utf8 aws_deploy.py status
+# 下課前，等出圖完成後停機
+.\.venv\Scripts\python.exe -X utf8 aws_deploy.py stop
+# 下次開始 Lab，更新憑證後重新啟動
+.\.venv\Scripts\python.exe -X utf8 aws_deploy.py resume
+```
+
+透過 SSM 連到任一 API 主機，在該主機執行 `curl -fsS http://127.0.0.1:8000/api/health`。API 回覆 `ok`、`workerReady` 為 `true` 時，才代表模型已可接單。
+
+**CloudFront 交接**　請先向課程管理員確認 VPC Origin、Distribution、OAC 及服務連結角色權限。若採原模板接手，核對權限後把 `private_only` 改為 `false`，以相同堆疊與原始碼版本重新部署。模板會設定 CloudFront 專用的 80 埠入口、OAC、S3 讀取政策、`/api/*` 和 `/share/*` 轉送、來源驗證標頭與 API 的 `PUBLIC_ORIGIN`。若已另行建立 Distribution，先整合既有資源和 API 來源設定，避免重複建立。請勿公開 S3 或把內部 ALB 改成對外入口。
 
 ## 三人先這樣分工
 
@@ -11,7 +50,7 @@ B、C 平常可直接在本機開發，在同一個 CloudFront 網站用各自�
 | 建議角色 | 開始時可以平行做 | 發布時負責 | 交付給組員 |
 | --- | --- | --- | --- |
 | A．網路與發布 | 確認權限與預算，依第 2、3 節選 AZ 和建立網路 | 維護本機 `lab.json`，負責展示環境的 `deploy`、`stop`、`resume` | 提供 Git 版本、`Website` 網址、環境狀態與額度紀錄 |
-| B．後端與會員 | 準備同版本專案、檢查 RDS 規格和登入／社群測試案例 | 和 A 核對 RDS、API target health，按第 7 節建立網站測試帳號並驗證登入、私人作品、公開貼文 | 交付帳號可用狀態及驗收紀錄，密碼另外私下交付 |
+| B．後端與會員 | 準備同版本專案、檢查 RDS 規格和登入／社群測試案例 | 和 A 核對 RDS、API target health，按第 7 節建立網站測試帳號並驗證登入、私人作品、公開貼文 | 記錄三人自行註冊、登入及分享的驗收結果 |
 | C．模型、前端與展示 | 跑第 5 節的本機 CPU benchmark，準備英文提示與固定 seed，檢查首頁兩種語言 | 和 A 看 worker 日誌與佇列，在 `Website` 送出一張真圖，確認可預覽和下載 | 記下本機 benchmark、AWS 出圖時間與測試條件，標明各自環境 |
 
 **交接順序**　A 完成網路，B 提供 RDS 選項，C 回報 CPU 測試結果 → A 做預檢並發布 → A 把網址交給 B、C → 三人分別以作者、讀者、訪客身分測試 → A 確認任務完成後停機。組員可依熟悉程度交換角色。
@@ -209,13 +248,7 @@ docker run --rm --mount "type=bind,source=$reportsPath,target=/app/reports" --vo
 ## 7. 建立網站帳號並驗收
 
 1. 在本機 PowerShell 執行 `& $python aws_deploy.py status --config lab.json`。從輸出複製 `Website` 的實際網址給 B、C。假設首頁是 `https://dxxxxx.cloudfront.net`，就在瀏覽器網址列開啟 `https://dxxxxx.cloudfront.net/api/health`（換成自己的主機名稱）。看到 `api` 為 `ok`、`workerReady` 為 `true` 即可送圖。如果 PowerShell 最後回傳錯誤碼 2，先查 VPC Origin、target health 和 worker 日誌，首次下載權重可能仍在跑。
-2. A 打開 **EC2 → Auto Scaling Groups → API 群組 → Instance management**，點任一台 InService 的 **Instance ID → Connect → Session Manager → Connect**。看到 Linux 提示符號後，逐行執行下面的建帳指令。每次依提示輸入不同的密碼，至少 12 字元；輸入時通常不會顯示字元。私下將各自的網站帳號交給組員。三個帳號存在同一個 RDS，在一台 backend 執行一次即可。[開始 SSM Session Manager 連線](https://docs.aws.amazon.com/systems-manager/latest/userguide/session-manager-working-with-sessions-start.html)
-
-```bash
-sudo docker exec -it studio python -m app.admin teammate1
-sudo docker exec -it studio python -m app.admin teammate2
-sudo docker exec -it studio python -m app.admin teammate3
-```
+2. 三人各自開啟同一個 `Website`，點 **Sign in → Create account**。帳號用 3–32 個英文字母、數字或底線，使用者名稱填想在社群顯示的暱稱（可用中文，最多 48 個字元）。輸入至少 12 個字元的密碼，再輸入一次確認。註冊後自動登入。到 **Profile** 確認顯示名稱，登出後用帳號和密碼登入。需要預建示範帳號時，可參考[管理指令](AWS-DEPLOY.zh-TW.md#3-建立帳戶與驗收)。
 
 ### 三人驗收第一張圖
 
@@ -225,9 +258,9 @@ sudo docker exec -it studio python -m app.admin teammate3
 | B 當另一位會員 | 開 Community，確認剛生成的私人作品尚未出現。等 C 在 My images 按 **Publish** 並送出後重新整理，點作者名稱看創作紀錄，再按讚、留言 | C 看得到 B 的留言；B 自己的私人圖庫只顯示自己的作品 |
 | A 當訪客 | 用無痕視窗開 `Website` 查看已發布作品。請 C 按 **Unpublish** 再重新整理 | 訪客看到作品從社群下架；C 在自己的私人圖庫仍找得到原圖 |
 
-### 需要讓同學自行註冊時
+### 選用 Google 登入
 
-B 準備課程允許的 SMTP 或 Google Web client 資料，由 A 開 **Systems Manager → Parameter Store → Create parameter**。名稱用 `<SecretPrefix>/member-auth`（預設 `/group21/images/member-auth`），選 **Standard、SecureString**，依會員設定表將已取得的欄位填成 JSON 字串值。Google 的授權來源使用此次 `Website` 的完整 HTTPS origin；寄信需支援 STARTTLS。既有 API 主機要逐台經 SSM 執行 `sudo python3 /opt/studio/bootstrap.py`，等該台恢復 healthy 再做下一台。B 以實際信箱完成驗證，或用 Google 登入驗收。使用預建帳號可先完成生圖展示。[會員服務欄位與設定](AWS-DEPLOY.zh-TW.md#會員服務)
+帳密註冊預設開放。若要讓組員也能使用 Google，請在 Google 的網頁用戶端登記 `Website` 的完整 HTTPS 來源，然後到 **Systems Manager → Parameter Store** 建立或更新 `<SecretPrefix>/member-auth`（預設 `/group21/images/member-auth`），選 **Standard、SecureString**，值填 `{"GOOGLE_CLIENT_ID":"你的用戶端 ID"}`。既有 API 主機逐台經 SSM 執行 `sudo python3 /opt/studio/bootstrap.py`，等該台恢復 healthy 再做下一台。已註冊的組員請先用帳密登入，在 **Profile** 連結 Google，讓兩種登入方式存取同一份圖庫。[會員服務設定](AWS-DEPLOY.zh-TW.md#會員服務)
 
 ## 8. 下課停機、下次展示
 
