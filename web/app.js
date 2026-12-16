@@ -47,7 +47,7 @@ let viewer = null,
 let jobsOffset = 0,
   pendingJob = null,
   afterLogin = 'studio';
-let feedCursors = [null], feedScope = 'all', feedRequest = 0, feedController;
+let feedScope = 'all', feedRequest = 0, feedController;
 let feedSort = localStorage.getItem('folio-feed-sort') || 'newest';
 if (!['newest', 'oldest', 'popular'].includes(feedSort)) feedSort = 'newest';
 const page = by('page'),
@@ -1013,7 +1013,6 @@ const postClick = act(async (e) => {
       syncLikes(id, updated);
       if (!updated.liked && feedScope === 'liked' && by('feedToolbar')) {
         const [, encoded] = location.hash.slice(1).split('/');
-        feedCursors = [null];
         await feed(encoded ? decodeURIComponent(encoded) : null, pageVersion, false);
         if (!modal.open) by('feedScopeLiked')?.focus();
       }
@@ -1036,17 +1035,25 @@ const postClick = act(async (e) => {
     }
   }
 });
-async function feed(creator, version, home) {
+// Twelve works make complete rows at each of the gallery's one to four columns.
+const feedBatchSize = 12;
+async function feed(creator, version, home, after = null) {
   const request = ++feedRequest;
-  const params = new URLSearchParams({limit: home ? 3 : pageSize + 1});
+  const size = home ? 3 : feedBatchSize;
+  const params = new URLSearchParams({limit: home ? size : size + 1});
   if (!home) {
     params.set('sort', feedSort);
     params.set('scope', feedScope);
-    const cursor = feedCursors.at(-1);
-    if (cursor) params.set('after', cursor);
+    if (after) params.set('after', after);
   }
   if (creator) params.set('creator', creator);
   const area = by('feed');
+  const more = after ? by('feedMore') : null;
+  if (more) {
+    more.setAttribute('aria-disabled', 'true');
+    more.textContent = t('Loading works…', '載入作品中…');
+    by('feedMoreStatus').textContent = '';
+  }
   area.setAttribute('aria-busy', 'true');
   const loading = new AbortController();
   feedController?.abort();
@@ -1054,7 +1061,7 @@ async function feed(creator, version, home) {
   try {
     const batch = await api('/api/community/posts?' + params, 'GET', undefined, {}, loading.signal);
     if (version !== pageVersion || request !== feedRequest) return;
-    const rows = batch.slice(0, home ? 3 : pageSize);
+    const rows = batch.slice(0, size);
     if (creator && !by('creator').dataset.loaded) {
       const person = await api('/api/community/creators/' + idPath(creator)).catch(() => rows[0]?.author);
       if (version !== pageVersion || request !== feedRequest) return;
@@ -1065,7 +1072,7 @@ async function feed(creator, version, home) {
         if (follow) follow.onclick = act(() => toggleFollow(follow));
       }
     }
-    if (!rows.length && (home || feedCursors.length === 1)) {
+    if (!rows.length && !after) {
       area.innerHTML = home || feedScope === 'all'
         ? `<div class="empty">${t('No published works yet.', '目前還沒有公開作品。')} <a href="#studio">${t('Create an image', '開始創作')} ↗</a></div>`
         : `<div class="empty">${t('No liked posts here yet.', '這裡還沒有你按過讚的作品。')} ${button(t('Browse posts', '瀏覽作品'), 'data-feed-scope="all"')}</div>`;
@@ -1075,27 +1082,55 @@ async function feed(creator, version, home) {
       });
       return;
     }
-    area.innerHTML = `<div class="gallery">${rows.map(galleryCard).join('')}</div><div id="feedPages" class="actions"></div>`;
+    const hasMore = !home && batch.length > size;
+    let firstNewCard;
+    if (after) {
+      const gallery = area.querySelector('.gallery');
+      const known = new Set(Array.from(gallery.children, card => card.dataset.post));
+      const previousLastCard = gallery.lastElementChild;
+      const cards = rows.filter(row => !known.has(row.job));
+      gallery.insertAdjacentHTML('beforeend', cards.map(galleryCard).join(''));
+      firstNewCard = previousLastCard?.nextElementSibling;
+    } else {
+      area.innerHTML = `<div class="gallery">${rows.map(galleryCard).join('')}</div>${
+        hasMore ? `<div class="feed-more">
+          ${button(t('Load more works', '載入更多作品'), 'id="feedMore" class="primary"')}
+          <p id="feedMoreStatus" class="muted" role="status" tabindex="-1"></p>
+        </div>` : ''}`;
+    }
     area.onclick = postClick;
-    if (!home) {
-      const pages = by('feedPages'), last = rows.at(-1);
-      const move = act(async (e) => {
-        if (area.getAttribute('aria-busy') === 'true') return;
-        if (e.target.id === 'feedPrev') feedCursors.pop();
-        else feedCursors.push(btoa(JSON.stringify([last.published, last.likes, last.job])));
-        await feed(creator, version, false);
-        if (version === pageVersion) by('feedSort').focus();
-      });
-      if (feedCursors.length > 1) pages.innerHTML += button(t('Previous', '上一頁'), 'id="feedPrev"');
-      if (last && batch.length > pageSize) pages.innerHTML += button(t('Next', '下一頁'), 'id="feedNext"');
-      pages.querySelectorAll('button').forEach(b => b.onclick = move);
+    const next = by('feedMore');
+    const hadFocus = after && document.activeElement === next;
+    if (hasMore) {
+      const last = rows.at(-1);
+      const cursor = btoa(JSON.stringify([last.published, last.likes, last.job]));
+      next.onclick = () => {
+        if (area.getAttribute('aria-busy') !== 'true') return feed(creator, version, false, cursor);
+      };
+    } else if (next) {
+      next.hidden = true;
+      by('feedMoreStatus').textContent = t('You’ve reached the end.', '已顯示全部作品。');
+    }
+    if (hadFocus) {
+      const target = firstNewCard?.querySelector('.open-print') || (hasMore ? next : by('feedMoreStatus'));
+      target.focus();
     }
   } catch (error) {
     if (error.name === 'AbortError' || request !== feedRequest || version !== pageVersion) return;
+    if (more) {
+      by('feedMoreStatus').textContent = t('Couldn’t load more works. Try again.', '無法載入更多作品，請再試一次。');
+      return;
+    }
     area.innerHTML = `<div class="empty" role="status">${escape(error.message)} ${button(t('Try again', '再試一次'), 'id="retryFeed"')}</div>`;
     by('retryFeed').onclick = act(() => feed(creator, version, home));
   } finally {
-    if (request === feedRequest) area.removeAttribute('aria-busy');
+    if (request === feedRequest && version === pageVersion) {
+      area.removeAttribute('aria-busy');
+      if (more) {
+        more.removeAttribute('aria-disabled');
+        more.textContent = t('Load more works', '載入更多作品');
+      }
+    }
   }
 }
 function feedToolbar(creator, version) {
@@ -1105,7 +1140,6 @@ function feedToolbar(creator, version) {
     ['popular', t('Most liked', '愛心最多')],
   ];
   const reload = () => {
-    feedCursors = [null];
     by('feed').innerHTML = `<div class="empty" role="status">${t('Loading works…', '載入作品中…')}</div>`;
     return feed(creator, version, false);
   };
@@ -1263,7 +1297,6 @@ window.addEventListener('hashchange', () => {
   if (modal.open && modal.className) modal.close();
   saveDraft();
   feedScope = 'all';
-  feedCursors = [null];
   jobsOffset = 0;
   act(render)();
 });

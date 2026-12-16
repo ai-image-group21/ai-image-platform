@@ -885,7 +885,17 @@ dialog.artwork {
   min-width: 0;
   font-size: 16px;
 }
-#feedPages { margin-block: 16px 4px; }
+.feed-more {
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  padding-block: 8px 20px;
+  text-align: center;
+}
+.feed-more button { width: min(100%, 18rem); }
+.feed-more button[aria-disabled='true'] { cursor: wait; }
+.feed-more p { margin: 0; }
+.feed-more p:empty { display: none; }
 @media (max-width: 540px) {
   .feed-toolbar { align-items: stretch; }
   .feed-scopes, .feed-sort { width: 100%; }
