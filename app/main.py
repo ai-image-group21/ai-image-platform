@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .admin import password_hash
 from .store import DATA, MODEL, REVISION, db, init
-from . import cloud, members, community, previews
+from . import cloud, members, community, previews, feed_rank
 from typing import Literal
 
 def digest(value):
@@ -33,6 +33,7 @@ async def lifespan(app):
         raise RuntimeError('Cloud deployment requires RDS MySQL; refusing SQLite fallback')
     init()
     members.initialize()
+    feed_rank.initialize()
     stop = cloud.start_dispatcher() if cloud.enabled() else None
     access = logging.getLogger('uvicorn.access')
     access.addFilter(redact_share_path)

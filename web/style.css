@@ -851,3 +851,45 @@ dialog.artwork {
   .brand svg { width: 21px; }
   .language { font-size: 13px; padding-inline: 5px; }
 }
+
+.feed-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding-block: 4px 14px;
+}
+.feed-scopes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.feed-scopes button[aria-pressed='true'] {
+  background: var(--ink);
+  border-color: var(--ink);
+  color: var(--paper);
+}
+.feed-sort {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-left: auto;
+}
+.feed-sort span { flex-shrink: 0; }
+.feed-sort select {
+  min-height: 44px;
+  min-width: 0;
+  font-size: 16px;
+}
+#feedPages { margin-block: 16px 4px; }
+@media (max-width: 540px) {
+  .feed-toolbar { align-items: stretch; }
+  .feed-scopes, .feed-sort { width: 100%; }
+  .feed-scopes button { flex: 1; padding-inline: 10px; }
+  .feed-sort { margin-left: 0; }
+  .feed-sort select { flex: 1; width: auto; }
+}

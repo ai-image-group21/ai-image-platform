@@ -3,10 +3,14 @@
 import json
 import time
 import uuid
+from typing import Literal
+import base64
+import binascii
+import math
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 from fastapi.responses import FileResponse, RedirectResponse
-from . import store, cloud, previews, activity
+from . import store, cloud, previews, activity, feed_rank
 from .members import profile
 
 
@@ -39,6 +43,18 @@ def public_settings(payload):
             (("style", "natural"), ("shape", "square"), ("steps", 1))}
 
 
+def decode_cursor(value):
+    try:
+        published, likes, job = json.loads(base64.b64decode(value, validate=True))
+        if not (type(published) in (int, float) and math.isfinite(published) and
+                type(likes) is int and 0 <= likes <= 2_147_483_647 and
+                isinstance(job, str) and 0 < len(job) <= 36):
+            raise ValueError
+        return published, likes, job
+    except (ValueError, TypeError, OverflowError, binascii.Error):
+        raise HTTPException(422, "invalid_cursor") from None
+
+
 def routes(user):
     router = APIRouter(prefix="/api/community")
 
@@ -48,7 +64,7 @@ def routes(user):
     def publish(job: str, body: Caption, owner=Depends(user)):
         with store.db() as c:
             row = c.execute(
-                "SELECT id FROM jobs WHERE id=? AND owner=? AND status='succeeded' AND created>?",
+                "SELECT id,created FROM jobs WHERE id=? AND owner=? AND status='succeeded' AND created>?",
                 (job, owner, time.time() - 604800),
             ).fetchone()
             if not row:
@@ -60,10 +76,9 @@ def routes(user):
                     (body.caption.strip(), job),
                 )
             else:
-                c.execute(
-                    "INSERT INTO posts VALUES(?,?,?)",
-                    (job, body.caption.strip(), time.time()),
-                )
+                published = time.time()
+                c.execute("INSERT INTO posts VALUES(?,?,?)", (job, body.caption.strip(), published))
+                feed_rank.record_post(c, job, owner, published, row["created"])
                 c.execute(
                     """INSERT INTO notifications(recipient,actor,kind,job,created)
                        SELECT follower, creator, 'publish', ?, ? FROM follows WHERE creator=?""",
@@ -88,28 +103,58 @@ def routes(user):
                 raise
             return None
 
-    def find_posts(request, creator=None, offset=0, limit=1, job=None):
-        viewer = optional_user(request)
+    def find_posts(request, creator=None, offset=0, limit=1, job=None,
+                   sort="newest", scope="all", after=None):
+        viewer = user(request) if scope == "liked" else optional_user(request)
         detail = ", j.payload" if job is not None else ""
-        query = f"""SELECT p.job, p.caption, p.published, j.owner, a.nickname,
-                          CASE WHEN a.avatar IS NULL THEN 0 ELSE 1 END AS has_avatar,
-                          (SELECT COUNT(*) FROM post_likes l WHERE l.job=p.job) AS likes,
-                          EXISTS (SELECT 1 FROM post_likes l WHERE l.job=p.job AND l.owner=?) AS liked{detail}
-                     FROM posts p JOIN jobs j ON p.job=j.id
-                     LEFT JOIN profiles a ON a.owner=j.owner
-                    WHERE j.status='succeeded' AND j.created>?"""
-        args = [viewer, time.time() - 604800]
+        ranked = sort == "popular"
+        source = "feed_rank r JOIN posts p ON p.job=r.job" if ranked else "posts p"
+        sort_sql = {
+            "newest": "p.published DESC,p.job ASC",
+            "oldest": "p.published ASC,p.job DESC",
+            "popular": "r.likes DESC,r.published DESC,r.job ASC",
+        }[sort]
+        # Slice the SQL result before fetching author data and counters for the chosen rows.
+        selected = f"""SELECT p.job, p.caption, p.published, j.owner{detail}
+                       FROM {source} JOIN jobs j ON j.id=p.job
+                       WHERE j.status='succeeded' AND j.created>? AND p.published>?"""
+        cutoff = time.time() - feed_rank.retention
+        args = [cutoff, cutoff]
         if creator:
-            query += " AND j.owner=?"
+            selected += " AND " + ("r.owner" if ranked else "j.owner") + "=?"
             args.append(creator)
+        if scope == "liked":
+            selected += " AND EXISTS (SELECT 1 FROM post_likes l WHERE l.job=p.job AND l.owner=?)"
+            args.append(viewer)
         if job is not None:
-            query += " AND p.job=?"
+            selected += " AND p.job=?"
             args.append(job)
+        if ranked:
+            selected = selected.replace("j.owner", "j.owner, r.likes", 1)
+        if after:
+            if offset:
+                raise HTTPException(422, "invalid_cursor")
+            published, likes, post = decode_cursor(after)
+            if ranked:
+                selected += """ AND (r.likes<? OR (r.likes=? AND (r.published<?
+                              OR (r.published=? AND r.job>?))))"""
+                args.extend([likes, likes, published, published, post])
+            else:
+                time_op, job_op = ("<", ">") if sort == "newest" else (">", "<")
+                selected += f" AND (p.published{time_op}? OR (p.published=? AND p.job{job_op}?))"
+                args.extend([published, published, post])
+        selected += f" ORDER BY {sort_sql} LIMIT ? OFFSET ?"
+        likes_sql = "b.likes" if ranked else "(SELECT COUNT(*) FROM post_likes l WHERE l.job=b.job)"
+        order = ("b.likes DESC,b.published DESC,b.job ASC" if ranked else
+                 "b.published ASC,b.job DESC" if sort == "oldest" else "b.published DESC,b.job ASC")
+        query = f"""SELECT b.*,a.nickname,
+                          CASE WHEN a.avatar IS NULL THEN 0 ELSE 1 END AS has_avatar,
+                          {likes_sql} AS like_count,
+                          EXISTS (SELECT 1 FROM post_likes l WHERE l.job=b.job AND l.owner=?) AS liked
+                     FROM ({selected}) b LEFT JOIN profiles a ON a.owner=b.owner
+                     ORDER BY {order}"""
         with store.db(read_only=True) as c:
-            rows = c.execute(
-                query + " ORDER BY p.published DESC,p.job LIMIT ? OFFSET ?",
-                (*args, limit, max(0, offset)),
-            ).fetchall()
+            rows = c.execute(query, (viewer, *args, limit, max(0, offset))).fetchall()
             return [
                 {
                     "job": r["job"],
@@ -117,7 +162,7 @@ def routes(user):
                         **public_settings(r["payload"])} if job is not None else {}),
                     "caption": r["caption"],
                     "published": r["published"],
-                    "likes": r["likes"],
+                    "likes": r["like_count"],
                     "liked": bool(r["liked"]),
                     "author": {
                         "username": r["owner"],
@@ -131,9 +176,12 @@ def routes(user):
             ]
 
     @router.get("/posts")
-    def posts(request: Request, creator: str | None = None, offset: int = 0,
-              limit: int = Query(20, ge=1, le=20)):
-        return find_posts(request, creator, offset, limit)
+    def posts(request: Request, creator: str | None = None,
+              offset: int = Query(0, ge=0), limit: int = Query(20, ge=1, le=20),
+              sort: Literal["newest", "oldest", "popular"] = "newest",
+              scope: Literal["all", "liked"] = "all",
+              after: str | None = Query(default=None, max_length=192)):
+        return find_posts(request, creator, offset, limit, sort=sort, scope=scope, after=after)
 
     @router.get("/posts/{job}")
     def detail(job: str, request: Request):
@@ -179,8 +227,9 @@ def routes(user):
             else:
                 c.execute("DELETE FROM post_likes WHERE job=? AND owner=?", (job, owner))
                 c.execute("DELETE FROM notifications WHERE kind='like' AND job=? AND actor=?", (job, owner))
-            count = c.execute("SELECT COUNT(*) AS n FROM post_likes WHERE job=?", (job,)).fetchone()
-            return {"ok": True, "liked": request.method == "PUT", "likes": count["n"]}
+            feed_rank.refresh_one(c, job)
+            count = c.execute("SELECT likes FROM feed_rank WHERE job=?", (job,)).fetchone()
+            return {"ok": True, "liked": request.method == "PUT", "likes": count["likes"]}
 
     @router.get("/posts/{job}/comments")
     def comments(job: str, offset: int = 0):

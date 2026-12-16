@@ -45,9 +45,11 @@ let viewer = null,
   timer,
   pollingDelay = 3000;
 let jobsOffset = 0,
-  feedOffset = 0,
   pendingJob = null,
   afterLogin = 'studio';
+let feedCursors = [null], feedScope = 'all', feedRequest = 0, feedController;
+let feedSort = localStorage.getItem('folio-feed-sort') || 'newest';
+if (!['newest', 'oldest', 'popular'].includes(feedSort)) feedSort = 'newest';
 const page = by('page'),
   modal = by('modal');
 const errors = {
@@ -76,10 +78,11 @@ const errors = {
   password_unavailable: ['Use Google to sign in.', '請用 Google 登入。'],
   post_missing: ['This post is no longer available.', '找不到此貼文。'],
 };
-async function api(path, method = 'GET', body, extra = {}) {
+async function api(path, method = 'GET', body, extra = {}, signal) {
   const raw = body instanceof Blob;
   const res = await fetch(path, {
     method,
+    signal,
     headers: {
       'X-Studio-Request': '1',
       ...(!raw && body ? { 'Content-Type': 'application/json' } : {}),
@@ -1008,6 +1011,12 @@ const postClick = act(async (e) => {
         b.dataset.like === 'true' ? 'DELETE' : 'PUT',
       );
       syncLikes(id, updated);
+      if (!updated.liked && feedScope === 'liked' && by('feedToolbar')) {
+        const [, encoded] = location.hash.slice(1).split('/');
+        feedCursors = [null];
+        await feed(encoded ? decodeURIComponent(encoded) : null, pageVersion, false);
+        if (!modal.open) by('feedScopeLiked')?.focus();
+      }
     } finally {
       b.disabled = false;
     }
@@ -1028,35 +1037,104 @@ const postClick = act(async (e) => {
   }
 });
 async function feed(creator, version, home) {
-  const batch = await api(
-    '/api/community/posts?offset=' +
-      (home ? 0 : feedOffset) +
-      '&limit=' + (home ? 3 : pageSize + 1) +
-      (creator ? '&creator=' + idPath(creator) : ''),
-  );
-  if (version !== pageVersion) return;
+  const request = ++feedRequest;
+  const params = new URLSearchParams({limit: home ? 3 : pageSize + 1});
+  if (!home) {
+    params.set('sort', feedSort);
+    params.set('scope', feedScope);
+    const cursor = feedCursors.at(-1);
+    if (cursor) params.set('after', cursor);
+  }
+  if (creator) params.set('creator', creator);
   const area = by('feed');
-  const rows = batch.slice(0, home ? 3 : pageSize);
-  if (creator) {
-    const person = await api('/api/community/creators/' + idPath(creator)).catch(() => rows[0]?.author);
-    if (version !== pageVersion) return;
-    if (person) {
-      by('creator').innerHTML = profileHeading(person) + followButton(person, person.following);
-      const follow = by('creator').querySelector('[data-follow]');
-      if (follow) follow.onclick = act(() => toggleFollow(follow));
+  area.setAttribute('aria-busy', 'true');
+  const loading = new AbortController();
+  feedController?.abort();
+  feedController = loading;
+  try {
+    const batch = await api('/api/community/posts?' + params, 'GET', undefined, {}, loading.signal);
+    if (version !== pageVersion || request !== feedRequest) return;
+    const rows = batch.slice(0, home ? 3 : pageSize);
+    if (creator && !by('creator').dataset.loaded) {
+      const person = await api('/api/community/creators/' + idPath(creator)).catch(() => rows[0]?.author);
+      if (version !== pageVersion || request !== feedRequest) return;
+      if (person) {
+        by('creator').innerHTML = profileHeading(person) + followButton(person, person.following);
+        by('creator').dataset.loaded = 'true';
+        const follow = by('creator').querySelector('[data-follow]');
+        if (follow) follow.onclick = act(() => toggleFollow(follow));
+      }
     }
+    if (!rows.length && (home || feedCursors.length === 1)) {
+      area.innerHTML = home || feedScope === 'all'
+        ? `<div class="empty">${t('No published works yet.', '目前還沒有公開作品。')} <a href="#studio">${t('Create an image', '開始創作')} ↗</a></div>`
+        : `<div class="empty">${t('No liked posts here yet.', '這裡還沒有你按過讚的作品。')} ${button(t('Browse posts', '瀏覽作品'), 'data-feed-scope="all"')}</div>`;
+      area.querySelector('[data-feed-scope]')?.addEventListener('click', () => {
+        by('feedScopeAll').click();
+        by('feedScopeAll').focus();
+      });
+      return;
+    }
+    area.innerHTML = `<div class="gallery">${rows.map(galleryCard).join('')}</div><div id="feedPages" class="actions"></div>`;
+    area.onclick = postClick;
+    if (!home) {
+      const pages = by('feedPages'), last = rows.at(-1);
+      const move = act(async (e) => {
+        if (area.getAttribute('aria-busy') === 'true') return;
+        if (e.target.id === 'feedPrev') feedCursors.pop();
+        else feedCursors.push(btoa(JSON.stringify([last.published, last.likes, last.job])));
+        await feed(creator, version, false);
+        if (version === pageVersion) by('feedSort').focus();
+      });
+      if (feedCursors.length > 1) pages.innerHTML += button(t('Previous', '上一頁'), 'id="feedPrev"');
+      if (last && batch.length > pageSize) pages.innerHTML += button(t('Next', '下一頁'), 'id="feedNext"');
+      pages.querySelectorAll('button').forEach(b => b.onclick = move);
+    }
+  } catch (error) {
+    if (error.name === 'AbortError' || request !== feedRequest || version !== pageVersion) return;
+    area.innerHTML = `<div class="empty" role="status">${escape(error.message)} ${button(t('Try again', '再試一次'), 'id="retryFeed"')}</div>`;
+    by('retryFeed').onclick = act(() => feed(creator, version, home));
+  } finally {
+    if (request === feedRequest) area.removeAttribute('aria-busy');
   }
-  if (!rows.length && (home || !feedOffset)) {
-    area.innerHTML = `<div class="empty">${t('No published works yet.', '目前還沒有公開作品。')} <a href="#studio">${t('Create an image', '開始創作')} ↗</a></div>`;
-    return;
+}
+function feedToolbar(creator, version) {
+  const options = [
+    ['newest', t('Newest first', '最新發布')],
+    ['oldest', t('Oldest first', '最早發布')],
+    ['popular', t('Most liked', '愛心最多')],
+  ];
+  const reload = () => {
+    feedCursors = [null];
+    by('feed').innerHTML = `<div class="empty" role="status">${t('Loading works…', '載入作品中…')}</div>`;
+    return feed(creator, version, false);
+  };
+  if (!viewer) feedScope = 'all';
+  const scopes = [['all', 'feedScopeAll', t('All posts', '全部作品')], ['liked', 'feedScopeLiked', t('Liked', '已按讚')]];
+  by('feedToolbar').innerHTML = `
+    ${viewer ? `<div class="feed-scopes" role="group" aria-label="${t('Filter posts', '篩選作品')}">
+      ${scopes.map(([scope,id,label]) => button(label, `id="${id}" aria-pressed="${scope === feedScope}"`)).join('')}
+    </div>` : ''}
+    <label class="feed-sort" for="feedSort"><span>${t('Sort by', '排序')}</span>
+      <select id="feedSort">${options.map(([value,label]) => `<option value="${value}">${label}</option>`).join('')}</select>
+    </label>`;
+  const sort = by('feedSort');
+  sort.value = feedSort;
+  sort.onchange = act(async () => {
+    feedSort = sort.value;
+    localStorage.setItem('folio-feed-sort', feedSort);
+    await reload();
+  });
+  for (const [scope,id] of scopes) {
+    const item = by(id);
+    if (item) item.onclick = act(async () => {
+      if (feedScope === scope) return;
+      feedScope = scope;
+      for (const [value,other] of scopes) by(other).setAttribute('aria-pressed', String(value === scope));
+      await reload();
+    });
   }
-  area.innerHTML = `<div class="gallery">${rows.map(galleryCard).join('')}</div><div id="feedPages"></div>`;
-  area.onclick = postClick;
-  if (!home)
-    pagination(by('feedPages'), feedOffset, rows.length, pageSize, (n) => {
-      feedOffset = n;
-      render();
-    }, batch.length > pageSize);
+  return reload();
 }
 function setThreadOpen(button, box, open) {
   box.hidden = !open;
@@ -1150,6 +1228,7 @@ function settings() {
 }
 async function render() {
   if (googleContext?.link) clearGoogleButton();
+  feedController?.abort();
   const version = ++pageVersion;
   clearTimeout(timer);
   by('notice').hidden = true;
@@ -1177,13 +1256,14 @@ async function render() {
     return;
   }
   const creator = encoded ? decodeURIComponent(encoded) : null;
-  page.innerHTML = `<h1 id="creator" class="page-title person">${creator ? '@' + escape(creator) : t('Community gallery', '社群藝廊')}</h1>${creator ? `<a href="#community">← ${t('All creators', '所有創作者')}</a>` : ''}<div id="feed"></div>`;
-  await feed(creator, version, false);
+  page.innerHTML = `<h1 id="creator" class="page-title person">${creator ? '@' + escape(creator) : t('Community gallery', '社群藝廊')}</h1>${creator ? `<a href="#community">← ${t('All creators', '所有創作者')}</a>` : ''}<div id="feedToolbar" class="feed-toolbar"></div><div id="feed"></div>`;
+  await feedToolbar(creator, version);
 }
 window.addEventListener('hashchange', () => {
   if (modal.open && modal.className) modal.close();
   saveDraft();
-  feedOffset = 0;
+  feedScope = 'all';
+  feedCursors = [null];
   jobsOffset = 0;
   act(render)();
 });
