@@ -108,29 +108,37 @@ def routes(user):
         viewer = user(request) if scope == "liked" else optional_user(request)
         detail = ", j.payload" if job is not None else ""
         ranked = sort == "popular"
-        source = "feed_rank r JOIN posts p ON p.job=r.job" if ranked else "posts p"
-        sort_sql = {
-            "newest": "p.published DESC,p.job ASC",
-            "oldest": "p.published ASC,p.job DESC",
-            "popular": "r.likes DESC,r.published DESC,r.job ASC",
-        }[sort]
-        # Slice the SQL result before fetching author data and counters for the chosen rows.
-        selected = f"""SELECT p.job, p.caption, p.published, j.owner{detail}
-                       FROM {source} JOIN jobs j ON j.id=p.job
-                       WHERE j.status='succeeded' AND j.created>? AND p.published>?"""
         cutoff = time.time() - feed_rank.retention
-        args = [cutoff, cutoff]
+        liked = scope == "liked"
+        if ranked:
+            # Keep rank as the driving table so LIMIT can stop its ordered scan.
+            source = ("post_likes mine JOIN feed_rank r ON r.job=mine.job"
+                      if liked else "feed_rank r")
+            selected = f"""SELECT r.job,r.likes,r.published
+                          FROM {source} WHERE EXISTS (
+                              SELECT 1 FROM jobs v WHERE v.id=r.job
+                                      AND v.status='succeeded' AND v.created>?)"""
+            sort_sql = "r.likes DESC,r.published DESC,r.job ASC"
+            post_id, owner_column = "r.job", "r.owner"
+            args = [cutoff]
+        else:
+            source = "post_likes mine JOIN posts p ON p.job=mine.job" if liked else "posts p"
+            selected = f"""SELECT p.job,p.caption,p.published,j.owner{detail}
+                           FROM {source} JOIN jobs j ON j.id=p.job
+                           WHERE j.status='succeeded' AND j.created>? AND p.published>?"""
+            sort_sql = ("p.published ASC,p.job DESC" if sort == "oldest"
+                        else "p.published DESC,p.job ASC")
+            post_id, owner_column = "p.job", "j.owner"
+            args = [cutoff, cutoff]
         if creator:
-            selected += " AND " + ("r.owner" if ranked else "j.owner") + "=?"
+            selected += f" AND {owner_column}=?"
             args.append(creator)
-        if scope == "liked":
-            selected += " AND EXISTS (SELECT 1 FROM post_likes l WHERE l.job=p.job AND l.owner=?)"
+        if liked:
+            selected += " AND mine.owner=?"
             args.append(viewer)
         if job is not None:
-            selected += " AND p.job=?"
+            selected += f" AND {post_id}=?"
             args.append(job)
-        if ranked:
-            selected = selected.replace("j.owner", "j.owner, r.likes", 1)
         if after:
             if offset:
                 raise HTTPException(422, "invalid_cursor")
@@ -147,11 +155,14 @@ def routes(user):
         likes_sql = "b.likes" if ranked else "(SELECT COUNT(*) FROM post_likes l WHERE l.job=b.job)"
         order = ("b.likes DESC,b.published DESC,b.job ASC" if ranked else
                  "b.published ASC,b.job DESC" if sort == "oldest" else "b.published DESC,b.job ASC")
+        page = (f"""SELECT ranked.job,p.caption,ranked.published,j.owner,ranked.likes{detail}
+                    FROM ({selected}) ranked JOIN posts p ON p.job=ranked.job
+                    JOIN jobs j ON j.id=ranked.job""" if ranked else selected)
         query = f"""SELECT b.*,a.nickname,
                           CASE WHEN a.avatar IS NULL THEN 0 ELSE 1 END AS has_avatar,
                           {likes_sql} AS like_count,
                           EXISTS (SELECT 1 FROM post_likes l WHERE l.job=b.job AND l.owner=?) AS liked
-                     FROM ({selected}) b LEFT JOIN profiles a ON a.owner=b.owner
+                     FROM ({page}) b LEFT JOIN profiles a ON a.owner=b.owner
                      ORDER BY {order}"""
         with store.db(read_only=True) as c:
             rows = c.execute(query, (viewer, *args, limit, max(0, offset))).fetchall()
