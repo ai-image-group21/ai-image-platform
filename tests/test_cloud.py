@@ -78,6 +78,34 @@ def test_cloud_share_anonymous_access_and_expiry(studio,aws,monkeypatch):
     assert c.get(path,headers=headers,follow_redirects=False).status_code==404
     assert aws.events==[('get_object',{'Params':{'Bucket':'published','Key':'image.png'},'ExpiresIn':300})]
 
+
+def test_old_completed_cloud_work_survives_cleanup(studio, aws, monkeypatch):
+    import time
+    from app import previews
+
+    client, store = studio
+    login(client)
+    job = submit(client).json()['id']
+    with store.db() as c:
+        c.execute("UPDATE jobs SET status='succeeded',created=? WHERE id=?", (time.time() - 8*86400, job))
+        c.execute("INSERT INTO leases VALUES(?,?,?,?)", (job, 'lease', 0, 'image.png'))
+    def webp(bucket, key):
+        assert (bucket, key) == ('published', 'image.png')
+        return b'test-webp'
+    monkeypatch.setattr(previews, '_webp', webp)
+
+    cloud.tick()
+
+    assert client.get(f'/api/jobs/{job}/status').json()['status'] == 'succeeded'
+    assert not any(event == 'delete' for event, _ in aws.events)
+    assert client.get(f'/api/jobs/{job}/preview').content == b'test-webp'
+    post = f'/api/community/posts/{job}'
+    assert client.put(post, json={'caption': 'Older work'}).status_code == 200
+    assert client.get(post + '/preview').content == b'test-webp'
+    assert client.delete(post).status_code == 200
+    assert client.get(post).status_code == 404
+
+
 def test_outbox_survives_queue_failure(studio,aws):
     c,s=studio;login(c);job=submit(c).json()['id']
     aws.fail_send=True

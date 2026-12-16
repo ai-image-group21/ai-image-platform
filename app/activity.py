@@ -32,21 +32,21 @@ def require_creator(c, creator, viewer):
         return
     active = c.execute(
         """SELECT 1 FROM posts p JOIN jobs j ON p.job=j.id
-           WHERE j.status='succeeded' AND j.created>? AND (j.owner=? OR EXISTS (
+           WHERE j.status='succeeded' AND (j.owner=? OR EXISTS (
              SELECT 1 FROM comments m WHERE m.job=p.job AND m.owner=?
-           )) LIMIT 1""", (time.time() - 604800, creator, creator)
+           )) LIMIT 1""", (creator, creator)
     ).fetchone()
     if not active:
         raise HTTPException(404, "post_missing")
 
 
-# A withdrawn, deleted or expired work must disappear from both list and count.
+# Withdrawn and deleted works disappear from both list and count.
 inbox = """ FROM notifications n
             LEFT JOIN posts p ON p.job=n.job
             LEFT JOIN jobs j ON j.id=p.job
             LEFT JOIN profiles a ON a.owner=n.actor
             WHERE n.recipient=? AND (n.kind='follow' OR
-                (j.status='succeeded' AND j.created>? AND n.created>=p.published))"""
+                (j.status='succeeded' AND n.created>=p.published))"""
 
 
 def routes(user):
@@ -87,7 +87,7 @@ def routes(user):
     @router.get("/notifications")
     def notifications(before: int | None = Query(None, gt=0), count_only: bool = False,
                       owner=Depends(user)):
-        args = (owner, time.time() - 604800)
+        args = (owner,)
         with store.db(read_only=True) as c:
             unread = c.execute("SELECT COUNT(*) AS n" + inbox + " AND n.seen=0", args).fetchone()["n"]
             if count_only:

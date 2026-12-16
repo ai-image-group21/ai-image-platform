@@ -280,10 +280,10 @@
             {
               "Id": "expire",
               "Status": "Enabled",
-              "ExpirationInDays": 7,
               "AbortIncompleteMultipartUpload": {
                 "DaysAfterInitiation": 1
-              }
+              },
+              "ExpirationInDays": 7
             }
           ]
         }
@@ -312,9 +312,8 @@
         "LifecycleConfiguration": {
           "Rules": [
             {
-              "Id": "expire",
+              "Id": "abort-incomplete-uploads",
               "Status": "Enabled",
-              "ExpirationInDays": 7,
               "AbortIncompleteMultipartUpload": {
                 "DaysAfterInitiation": 1
               }

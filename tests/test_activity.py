@@ -69,7 +69,7 @@ def test_notifications_and_privacy(studio):
     assert c.get(inbox).json()["items"] == []
 
 
-def test_feed_cursor_and_expiry(studio):
+def test_feed_cursor_keeps_old_works(studio):
     c, store = studio
     login(c)
     post = publish(c, store)
@@ -82,5 +82,6 @@ def test_feed_cursor_and_expiry(studio):
     assert len(c.get(inbox + "?before=" + str(data["items"][-1]["id"])).json()["items"]) == 1
     with store.db() as db:
         db.execute("UPDATE jobs SET created=?", (time.time() - 604801,))
-    assert c.get(inbox).json() == {"unread": 0, "more": False, "items": []}
-    assert c.get(post).status_code == 404
+    assert c.get(inbox + "?count_only=true").json() == {"unread": 21}
+    assert c.get(post).status_code == 200
+    assert c.get(base + "creators/alice").status_code == 200

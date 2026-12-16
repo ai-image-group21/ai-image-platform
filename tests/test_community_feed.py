@@ -24,7 +24,7 @@ def test_feed_order_cursor_and_private_liked_scope(studio):
     now = time.time()
     old, middle, tie, new = [
         seed_post(client,store,key,now+off)
-        for key,off in [("old",-400),("middle",-300),("tie",-300),("new",-200)]
+        for key,off in [("old",-8*86400),("middle",-300),("tie",-300),("new",-200)]
     ]
     assert client.put(f"{p}/{old}/like").json()["likes"] == 1
     assert client.put(f"{p}/{old}/like").json()["likes"] == 1
@@ -58,8 +58,8 @@ def test_feed_order_cursor_and_private_liked_scope(studio):
     assert ids(query(scope="liked")) == [middle]
     with store.db() as c:
         c.execute("UPDATE jobs SET created=? WHERE id=?",(now-8*86400,middle))
-    assert ids(query(scope="liked")) == []
-    assert middle not in ids(query(sort="popular"))
+    assert ids(query(scope="liked")) == [middle]
+    assert middle in ids(query(sort="popular"))
     login(client)
     assert ids(query(scope="liked")) == [tie,old]
     assert client.delete(f"{p}/{old}").status_code==200
@@ -73,7 +73,7 @@ def test_rank_backfill_after_older_writer(studio):
     client,store=studio
     login(client)
     first=seed_post(client,store,"legacy-like",time.time()-5)
-    second=seed_post(client,store,"legacy-post",time.time()-4)
+    second=seed_post(client,store,"legacy-post",time.time()-8*86400)
     with store.db() as c:
         c.execute("DELETE FROM feed_rank WHERE job=?",(second,))
         c.execute("INSERT INTO post_likes VALUES(?,?)",(first,"bob"))

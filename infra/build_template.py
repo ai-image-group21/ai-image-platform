@@ -125,7 +125,11 @@ def build(private_only=False, http_api=False):
         add(name+'Ingress','EC2::SecurityGroupIngress',{'GroupId':R(group),'IpProtocol':'tcp','FromPort':port,'ToPort':port,**source})
     for name in ['Frontend','Staging','Published']:
         props={'PublicAccessBlockConfiguration':{'BlockPublicAcls':True,'BlockPublicPolicy':True,'IgnorePublicAcls':True,'RestrictPublicBuckets':True},'BucketEncryption':{'ServerSideEncryptionConfiguration':[{'ServerSideEncryptionByDefault':{'SSEAlgorithm':'AES256'}}]}}
-        if name!='Frontend': props['LifecycleConfiguration']={'Rules':[{'Id':'expire','Status':'Enabled','ExpirationInDays':7,'AbortIncompleteMultipartUpload':{'DaysAfterInitiation':1}}]}
+        if name != 'Frontend':
+            rule = {'Id':'abort-incomplete-uploads','Status':'Enabled','AbortIncompleteMultipartUpload':{'DaysAfterInitiation':1}}
+            if name == 'Staging':
+                rule.update(Id='expire',ExpirationInDays=7)
+            props['LifecycleConfiguration']={'Rules':[rule]}
         add(name,'S3::Bucket',props,DeletionPolicy='Retain',UpdateReplacePolicy='Retain')
     add('DeadLetters','SQS::Queue',{'MessageRetentionPeriod':1209600,'SqsManagedSseEnabled':True})
     add('Jobs','SQS::Queue',{'VisibilityTimeout':120,'MessageRetentionPeriod':1209600,'SqsManagedSseEnabled':True,'RedrivePolicy':{'deadLetterTargetArn':G('DeadLetters','Arn'),'maxReceiveCount':5}})

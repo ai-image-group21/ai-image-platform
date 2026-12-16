@@ -78,7 +78,7 @@ aws ssm start-session --target <instance-id> --document-name AWS-StartPortForwar
 
 - 停止：`python deploy_cli.py stop`，再停止 **EC2 instance**。只停容器仍會收 EC2 運算費。
 - 恢復：先開始新 Lab、更新本機暫時憑證、啟動原 EC2，重新建立 SSM tunnel；必要時執行 `python deploy_cli.py resume`，檢查 status。Docker volumes 保留 DB／圖片與模型快取。
-- 任務：每人一個未完成、本機五個、AWS 全站一百個未完成，每人 UTC 每日十個新任務。圖片保留七天；任務記錄留存作為去重與配額依據。
+- 任務：每人一個未完成、本機五個、AWS 全站一百個未完成，每人 UTC 每日十個新任務。完成的作品保留至作者刪除；任務記錄留存作為去重與配額依據。
 - 分享：24 小時到期，撤銷立即停止新請求；已下載檔案無法收回。SSM 下分享連結只有能連到同一服務的人可用。
 - 備份：先停止容器，備份 `studio-data` volume；切勿直接複製正在寫入的 SQLite。這版尚未提供自動回滾／備份工具。
 - 清理：`python deploy_cli.py destroy` 先預覽，`--confirm` 刪除容器與網路但保留 volumes；加 `--delete-data` 才刪資料和模型，無法復原。另刪 CloudFormation stack／EC2 後檢查保留 EBS、S3 及 IPv4 費用。模板明確保留 EBS，不會假稱清除 stack 就零費用。
@@ -122,4 +122,4 @@ sudo docker compose up -d worker
 
 生成結果預設私人。My images → Publish 可加說明並公開，點選 Community 中的作者名稱可查看公開作品。Unpublish 會移除貼文、讚與留言，已分享的連結仍可使用。
 
-選擇 Share link → Copy link 可複製免登入的圖片連結。連結最長有效 24 小時，原圖刪除或七天保存期限結束時可能提早失效。介面已移除撤銷按鈕，後端仍保留作者專用的撤銷 API。AWS 已核發的圖片下載網址最長五分鐘後失效。請勿把 localhost 連結傳給別台裝置。
+選擇 Share link → Copy link 可複製免登入的圖片連結。連結最長有效 24 小時，原圖刪除時會提早失效。介面已移除撤銷按鈕，後端仍保留作者專用的撤銷 API。AWS 已核發的圖片下載網址最長五分鐘後失效。請勿把 localhost 連結傳給別台裝置。

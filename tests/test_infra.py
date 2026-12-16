@@ -39,6 +39,18 @@ def test_original_architecture_and_database_boundary():
     assert all(resources[name]['DeletionPolicy']=='Retain' for name in ('Staging','Published','Frontend'))
     assert resources['Database']['DeletionPolicy']=='Snapshot'
 
+def test_only_staging_images_expire():
+    resources = build(http_api=True)['Resources']
+    staging = resources['Staging']['Properties']['LifecycleConfiguration']['Rules']
+    published = resources['Published']['Properties']['LifecycleConfiguration']['Rules']
+    assert [rule['ExpirationInDays'] for rule in staging] == [7]
+    assert published == [{
+        'Id': 'abort-incomplete-uploads',
+        'Status': 'Enabled',
+        'AbortIncompleteMultipartUpload': {'DaysAfterInitiation': 1},
+    }]
+
+
 def test_versioned_private_frontend_and_queue():
     resources=build()['Resources']
     origins=resources['Distribution']['Properties']['DistributionConfig']['Origins']

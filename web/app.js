@@ -693,7 +693,7 @@ async function loadJobs(version) {
     if (action === 'publish') {
       dialog(
         t('Publish to community', '發表到社群'),
-        `<form id="publish" class="form">${area(t('Caption (optional)', '說明（選填）'), 'caption', 'maxlength="500"')}<small>${t('Your image, caption, style, size and steps will be public. Followers will be notified.', '圖片、說明、風格、尺寸及步數將公開，追蹤者會收到通知。')} ${t('Visible until', '展示至')} ${new Date((selected.created + 604800) * 1000).toLocaleDateString(lang === 'en' ? 'en' : 'zh-TW')}.</small><button class="primary">${t('Publish', '發布')}</button></form>`,
+        `<form id="publish" class="form">${area(t('Caption (optional)', '說明（選填）'), 'caption', 'maxlength="500"')}<small>${t('Your image, caption, style, size and steps will be public. Followers will be notified.', '圖片、說明、風格、尺寸及步數將公開，追蹤者會收到通知。')}</small><button class="primary">${t('Publish', '發布')}</button></form>`,
       );
       by('publish').onsubmit = act(async () => {
         await api('/api/community/posts/' + job, 'PUT', {
@@ -1012,8 +1012,7 @@ const postClick = act(async (e) => {
       );
       syncLikes(id, updated);
       if (!updated.liked && feedScope === 'liked' && by('feedToolbar')) {
-        const [, encoded] = location.hash.slice(1).split('/');
-        await feed(encoded ? decodeURIComponent(encoded) : null, pageVersion, false);
+        await feed(null, pageVersion, false);
         if (!modal.open) by('feedScopeLiked')?.focus();
       }
     } finally {
@@ -1040,14 +1039,18 @@ const feedBatchSize = 12;
 async function feed(creator, version, home, after = null) {
   const request = ++feedRequest;
   const size = home ? 3 : feedBatchSize;
+  const scope = home || creator ? 'all' : feedScope;
   const params = new URLSearchParams({limit: home ? size : size + 1});
   if (!home) {
-    params.set('sort', feedSort);
-    params.set('scope', feedScope);
+    params.set('sort', creator ? 'newest' : feedSort);
+    params.set('scope', scope);
     if (after) params.set('after', after);
   }
   if (creator) params.set('creator', creator);
   const area = by('feed');
+  if (!after && !home) {
+    area.innerHTML = `<div class="empty" role="status">${t('Loading works…', '載入作品中…')}</div>`;
+  }
   const more = after ? by('feedMore') : null;
   if (more) {
     more.setAttribute('aria-disabled', 'true');
@@ -1073,7 +1076,11 @@ async function feed(creator, version, home, after = null) {
       }
     }
     if (!rows.length && !after) {
-      area.innerHTML = home || feedScope === 'all'
+      if (creator) {
+        area.innerHTML = `<div class="empty">${t('This creator hasn’t published any works yet.', '這位創作者還沒有公開作品。')}</div>`;
+        return;
+      }
+      area.innerHTML = scope === 'all'
         ? `<div class="empty">${t('No published works yet.', '目前還沒有公開作品。')} <a href="#studio">${t('Create an image', '開始創作')} ↗</a></div>`
         : `<div class="empty">${t('No liked posts here yet.', '這裡還沒有你按過讚的作品。')} ${button(t('Browse posts', '瀏覽作品'), 'data-feed-scope="all"')}</div>`;
       area.querySelector('[data-feed-scope]')?.addEventListener('click', () => {
@@ -1133,16 +1140,13 @@ async function feed(creator, version, home, after = null) {
     }
   }
 }
-function feedToolbar(creator, version) {
+function feedToolbar(version) {
   const options = [
     ['newest', t('Newest first', '最新發布')],
     ['oldest', t('Oldest first', '最早發布')],
     ['popular', t('Most liked', '愛心最多')],
   ];
-  const reload = () => {
-    by('feed').innerHTML = `<div class="empty" role="status">${t('Loading works…', '載入作品中…')}</div>`;
-    return feed(creator, version, false);
-  };
+  const reload = () => feed(null, version, false);
   if (!viewer) feedScope = 'all';
   const scopes = [['all', 'feedScopeAll', t('All posts', '全部作品')], ['liked', 'feedScopeLiked', t('Liked', '已按讚')]];
   by('feedToolbar').innerHTML = `
@@ -1289,9 +1293,17 @@ async function render() {
     await feed(null, version, true);
     return;
   }
-  const creator = encoded ? decodeURIComponent(encoded) : null;
-  page.innerHTML = `<h1 id="creator" class="page-title person">${creator ? '@' + escape(creator) : t('Community gallery', '社群藝廊')}</h1>${creator ? `<a href="#community">← ${t('All creators', '所有創作者')}</a>` : ''}<div id="feedToolbar" class="feed-toolbar"></div><div id="feed"></div>`;
-  await feedToolbar(creator, version);
+  if (encoded) {
+    const creator = decodeURIComponent(encoded);
+    page.innerHTML = `<h1 id="creator" class="page-title person">@${escape(creator)}</h1>
+      <a href="#community">← ${t('Back to community', '回社群藝廊')}</a>
+      <div id="feed"></div>`;
+    await feed(creator, version, false);
+    return;
+  }
+  page.innerHTML = `<h1 class="page-title">${t('Community gallery', '社群藝廊')}</h1>
+    <div id="feedToolbar" class="feed-toolbar"></div><div id="feed"></div>`;
+  await feedToolbar(version);
 }
 window.addEventListener('hashchange', () => {
   if (modal.open && modal.className) modal.close();

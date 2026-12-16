@@ -199,8 +199,6 @@ def job_preview(job_id: str, request: Request, owner=Depends(user)):
         row = owned(c,job_id,owner)
     if row['status'] != 'succeeded':
         raise HTTPException(409, 'image_not_ready')
-    if cloud.enabled() and row['created'] <= time.time() - 604800:
-        raise HTTPException(404, 'image_missing')
     return previews.preview(request, row['id'])
 
 @app.get('/api/jobs/{job_id}/image')

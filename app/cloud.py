@@ -9,7 +9,6 @@ import boto3
 from fastapi import APIRouter, Depends, Header, HTTPException
 from pydantic import BaseModel, Field
 from .store import db
-from . import feed_rank
 
 router = APIRouter(prefix='/internal')
 
@@ -129,10 +128,9 @@ def tick():
                 c.execute("UPDATE jobs SET status='failed',error='佇列重試耗盡',updated=? WHERE id=? AND status='queued'",(now,job))
             sqs.delete_message(QueueUrl=os.environ['DLQ_URL'],ReceiptHandle=msg['ReceiptHandle'])
     with db() as c:
-        c.execute("UPDATE jobs SET status='deleted' WHERE status IN ('succeeded','failed') AND created<?",(now-604800,))
+        c.execute("UPDATE jobs SET status='deleted' WHERE status='failed' AND created<?",(now-604800,))
         deleted=c.execute("SELECT l.object_key FROM leases l JOIN jobs j ON j.id=l.job WHERE j.status='deleted'").fetchall()
         c.execute('DELETE FROM shares WHERE expires<?',(now,))
-        feed_rank.remove_expired(c, now)
     for row in deleted:
         for bucket in ('STAGING_BUCKET','PUBLISHED_BUCKET'):
             client('s3').delete_object(Bucket=os.environ[bucket],Key=row['object_key'])

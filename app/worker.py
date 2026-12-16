@@ -61,7 +61,7 @@ def finish(job, status, detail):
 
 def cleanup():
     with db() as c:
-        c.execute("UPDATE jobs SET status='deleted' WHERE status IN ('succeeded','failed') AND created<?", (time.time()-604800,))
+        c.execute("UPDATE jobs SET status='deleted' WHERE status='failed' AND created<?", (time.time()-604800,))
         rows = c.execute("SELECT id FROM jobs WHERE status='deleted'").fetchall()
         c.execute('DELETE FROM shares WHERE expires<? OR job IN (SELECT id FROM jobs WHERE status=\'deleted\')', (time.time(),))
     for row in rows:

@@ -23,12 +23,12 @@ class Comment(BaseModel):
 
 
 public = """ FROM posts p JOIN jobs j ON p.job=j.id
-             WHERE j.status='succeeded' AND j.created>? """
+             WHERE j.status='succeeded' """
 
 
 def visible(c, job):
     row = c.execute(
-        "SELECT j.owner,p.job" + public + " AND p.job=?", (time.time() - 604800, job)
+        "SELECT j.owner,p.job" + public + " AND p.job=?", (job,)
     ).fetchone()
     if not row:
         raise HTTPException(404, "post_missing")
@@ -64,8 +64,8 @@ def routes(user):
     def publish(job: str, body: Caption, owner=Depends(user)):
         with store.db() as c:
             row = c.execute(
-                "SELECT id,created FROM jobs WHERE id=? AND owner=? AND status='succeeded' AND created>?",
-                (job, owner, time.time() - 604800),
+                "SELECT id FROM jobs WHERE id=? AND owner=? AND status='succeeded'",
+                (job, owner),
             ).fetchone()
             if not row:
                 raise HTTPException(404, "post_missing")
@@ -78,7 +78,7 @@ def routes(user):
             else:
                 published = time.time()
                 c.execute("INSERT INTO posts VALUES(?,?,?)", (job, body.caption.strip(), published))
-                feed_rank.record_post(c, job, owner, published, row["created"])
+                feed_rank.record_post(c, job, owner, published)
                 c.execute(
                     """INSERT INTO notifications(recipient,actor,kind,job,created)
                        SELECT follower, creator, 'publish', ?, ? FROM follows WHERE creator=?""",
@@ -108,8 +108,8 @@ def routes(user):
         viewer = user(request) if scope == "liked" else optional_user(request)
         detail = ", j.payload" if job is not None else ""
         ranked = sort == "popular"
-        cutoff = time.time() - feed_rank.retention
         liked = scope == "liked"
+        args = []
         if ranked:
             # Keep rank as the driving table so LIMIT can stop its ordered scan.
             source = ("post_likes mine JOIN feed_rank r ON r.job=mine.job"
@@ -117,19 +117,17 @@ def routes(user):
             selected = f"""SELECT r.job,r.likes,r.published
                           FROM {source} WHERE EXISTS (
                               SELECT 1 FROM jobs v WHERE v.id=r.job
-                                      AND v.status='succeeded' AND v.created>?)"""
+                                      AND v.status='succeeded')"""
             sort_sql = "r.likes DESC,r.published DESC,r.job ASC"
             post_id, owner_column = "r.job", "r.owner"
-            args = [cutoff]
         else:
             source = "post_likes mine JOIN posts p ON p.job=mine.job" if liked else "posts p"
             selected = f"""SELECT p.job,p.caption,p.published,j.owner{detail}
                            FROM {source} JOIN jobs j ON j.id=p.job
-                           WHERE j.status='succeeded' AND j.created>? AND p.published>?"""
+                           WHERE j.status='succeeded'"""
             sort_sql = ("p.published ASC,p.job DESC" if sort == "oldest"
                         else "p.published DESC,p.job ASC")
             post_id, owner_column = "p.job", "j.owner"
-            args = [cutoff, cutoff]
         if creator:
             selected += f" AND {owner_column}=?"
             args.append(creator)

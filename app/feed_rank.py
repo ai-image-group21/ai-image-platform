@@ -1,9 +1,9 @@
 """Indexed popular ordering. Posts and likes remain the authoritative records."""
 import os
-import time
 from . import store
 
-retention = 7 * 24 * 60 * 60
+# Keep the legacy NOT NULL column compatible with older API instances during a rollout.
+no_expiration = 253402300799
 indexes = {
     "feed_popular": "likes DESC,published DESC,job",
     "feed_creator_popular": "owner,likes DESC,published DESC,job",
@@ -37,17 +37,17 @@ def initialize():
 
 def fill_missing(c):
     c.execute("""INSERT INTO feed_rank(job,owner,published,expires,likes)
-        SELECT p.job,j.owner,p.published,j.created+?,
+        SELECT p.job,j.owner,p.published,?,
                (SELECT COUNT(*) FROM post_likes l WHERE l.job=p.job)
         FROM posts p JOIN jobs j ON j.id=p.job
-        WHERE j.status='succeeded' AND j.created>? AND NOT EXISTS
+        WHERE j.status='succeeded' AND NOT EXISTS
           (SELECT 1 FROM feed_rank r WHERE r.job=p.job)""",
-        (retention, time.time() - retention))
+        (no_expiration,))
 
 
-def record_post(c, job, owner, published, created):
+def record_post(c, job, owner, published):
     c.execute("INSERT INTO feed_rank VALUES(?,?,?,?,0)",
-              (job, owner, published, created + retention))
+              (job, owner, published, no_expiration))
 
 
 def refresh_one(c, job):
@@ -56,19 +56,14 @@ def refresh_one(c, job):
     if not c.execute("SELECT job FROM feed_rank WHERE job=?", (job,)).fetchone():
         # Covers publications arriving through a previous release during rollout.
         c.execute("""INSERT INTO feed_rank(job,owner,published,expires,likes)
-            SELECT p.job,j.owner,p.published,j.created+?,
+            SELECT p.job,j.owner,p.published,?,
                 (SELECT COUNT(*) FROM post_likes l WHERE l.job=p.job)
-            FROM posts p JOIN jobs j ON p.job=j.id WHERE p.job=?""", (retention, job))
-
-
-def remove_expired(c, now):
-    c.execute("DELETE FROM feed_rank WHERE expires<=?", (now,))
+            FROM posts p JOIN jobs j ON p.job=j.id WHERE p.job=?""", (no_expiration, job))
 
 
 def reconcile():
     """Refresh ranks once after every API instance has moved to the new writer."""
     with store.db() as c:
-        remove_expired(c, time.time())
         fill_missing(c)
         c.execute("""UPDATE feed_rank SET likes=
             (SELECT COUNT(*) FROM post_likes l WHERE l.job=feed_rank.job)""")
